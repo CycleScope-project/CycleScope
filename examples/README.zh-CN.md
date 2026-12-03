@@ -6,16 +6,16 @@
 
 | 套件 | 用例 | 指令数 | 仿真周期 | 硬件周期 | 误差 |
 |---|---|---|---|---|---|
-| `hopper/full_gpu` | `deepgemm_einsum_05` | 357980 | 15787 | 15625 | 1.04 % |
-| `hopper/full_gpu` | `flashinfer_merge_state_03` | 800768 | 16646 | 16819 | 1.03 % |
-| `hopper/full_gpu` | `deepgemm_fp8_mgroup_contiguous_07` | 1321471 | 11426 | 11389 | 0.32 % |
-| `hopper/full_gpu` | `triton_p9_matmul_tma_02` | 2256896 | 30775 | 30808 | 0.11 % |
-| `hopper/full_gpu` | `cutlass_stream_k_splitk_04` | 4265140 | 62336 | 62814 | 0.76 % |
-| `blackwell/full_gpu` | `CUF-DSL-DENSE-F16-2CTA-C02` | 455267 | 19938 | 19872 | 0.33 % |
-| `blackwell/full_gpu` | `DGF-MGC-FP8-NN-C02` | 1300285 | 21714 | 21733 | 0.09 % |
-| `blackwell/full_gpu` | `MLF-MLDEC-H64-NOSPLIT-R05` | 1904665 | 36469 | 36862 | 1.07 % |
-| `blackwell/full_gpu` | `FAF-FWD-SINK-1C-C01` | 2303126 | 20833 | 21102 | 1.27 % |
-| `blackwell/full_gpu` | `FIF-CLASSIC-APPLY-ROPE-P01` | 3697792 | 54073 | 54318 | 0.45 % |
+| `hopper/full_gpu` | `deepgemm_einsum_05` | 357980 | 15642 | 15625 | 0.11 % |
+| `hopper/full_gpu` | `flashinfer_merge_state_03` | 800768 | 15877 | 16819 | 5.60 % |
+| `hopper/full_gpu` | `deepgemm_fp8_mgroup_contiguous_07` | 1321805 | 11550 | 11389 | 1.41 % |
+| `hopper/full_gpu` | `triton_p9_matmul_tma_02` | 2256896 | 30742 | 30808 | 0.21 % |
+| `hopper/full_gpu` | `cutlass_stream_k_splitk_04` | 4275679 | 60468 | 62814 | 3.73 % |
+| `blackwell/full_gpu` | `CUF-DSL-DENSE-F16-2CTA-C02` | 454434 | 20181 | 19872 | 1.55 % |
+| `blackwell/full_gpu` | `DGF-MGC-FP8-NN-C02` | 1300183 | 21754 | 21733 | 0.10 % |
+| `blackwell/full_gpu` | `MLF-MLDEC-H64-NOSPLIT-R05` | 1905448 | 34890 | 36862 | 5.35 % |
+| `blackwell/full_gpu` | `FAF-FWD-SINK-1C-C01` | 2304412 | 20677 | 21102 | 2.01 % |
+| `blackwell/full_gpu` | `FIF-CLASSIC-APPLY-ROPE-P01` | 3697792 | 54216 | 54318 | 0.19 % |
 
 在仓库根目录一条命令运行（需要 `cmake`、支持 C++20 的编译器、OpenSSL 开发文件、Python >= 3.10 与 `zstd`；首次运行会自动构建引擎，不需要预先安装任何东西）：
 

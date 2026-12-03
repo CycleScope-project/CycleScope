@@ -1,0 +1,62 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "ifetch_gpc",
+ "version": 1,
+ "frozen_before_gpu": true,
+ "date": "2026-12-02",
+ "mechanisms": [
+  "instruction.fetch (B300 multi-SM per-GPC GCC contention & launch_first_line fast/slow GPC split)"
+ ],
+ "devices": {
+  "b300": "sm_103a pod (queue + B300, compat image)"
+ },
+ "why": "500-case B300 full-GPU PC decomposition (compare-wd/bw vs hardware ncu_source+counters) shows outside no_instruction (-1.61%) splits cleanly into: (1) PC==0 (mean hw=564.8 vs sim=405.1, dshare=-0.01023; 1-wave head_unsampled>0 med=697.6 vs sim=546.0) and (2) (0, 64K) inside launch_prefetch=65536 (mean hw=1086.7 vs sim=449.4, dshare=-0.02352), whereas [64K, inf) is already balanced (ratio 0.92/0.89). Previous ifetch leaves were measured solely on grid=1 (1 SM), while s6-fetch-jump showed 148 SMs adds +1409 cycles of no_instruction over 1 SM (5045 vs 3637) inside 64K and GCC misses scale with SM concurrency at 256 B line granularity (xbar2gcc/gcc2xbar=8).",
+ "questions": {
+  "Q1_pc0_and_gpc": "Does launch_first_line split into fast GPCs {0,1,3,4} vs slow GPCs {2,5,6,7} (slow_gpc_mask=228), and how does it scale across grid=1/148/296, warps=1/8/16, and code_size=1K/64K/128K?",
+  "Q2_straight_line_gcc": "For straight-line cold code 32K/64K/96K, how much extra per-line stall does 148-SM concurrency add over grid=1, and does PC>0 show 256 B (0x80 vs 0x00) GCC fill-line grouping?",
+  "Q3_early_jump_in_launch_window": "When all 148 SMs start at t=0 and jump immediately into [16K, 32K, 48K, 72K], does hardware serve early inside-64K jumps as fast as sim (stream_l2=49), or does launch_prefetch not hide immediate jumps and/or contend on GCC?",
+  "Q4_multi_wg_divergence": "On block=384 (3 WGs/SM), how much extra stall do 3 concurrent disjoint streams [4K,20K), [24K,40K), [44K,60K) incur vs single shared stream [4K,20K), on 1 SM vs 148 SMs?",
+  "Q5_gcc_vs_global_scope": "Holding grid=148 launch topology, activate ONLY 1 SM (fast GPC 1), 1 SM (slow GPC 2), all 18 SMs of GPC 1, or 8 SMs (1 per GPC 0..7) executing [32K, 48K). Equal 1gpc vs c.jump.o32k.g148 => per-GPC GCC contention (cluster/gpc-local); equal 8gpc_1each vs 1sm => no global L2/DRAM bottleneck; 1sm_slow > 1sm_fast => slow GPCs also lag on cold code fetch."
+ },
+ "cells": {
+  "count": 25,
+  "probes": 9,
+  "groups": {
+   "A": "a.head.g1, a.head.g148, a.head.g148.w1, a.head.g148.w16, a.head.g296, a.head.g148.c64k, a.head.g148.c128k (7 cells)",
+   "B": "b.line.{32k,64k,96k}.{g1,g148} (6 cells)",
+   "C": "c.jump.o16k.g148, c.jump.o32k.g1, c.jump.o32k.g148, c.jump.o48k.g148, c.jump.o72k.g148 (5 cells)",
+   "D": "d.div.same.g148, d.div.split3.g1, d.div.split3.g148 (3 cells)",
+   "E": "e.scope.1sm_fast, e.scope.1sm_slow, e.scope.1gpc, e.scope.8gpc_1each (4 cells)"
+  }
+ },
+ "gates": {
+  "build": "All 9 sm_103a probes compile with ptxas -O3, zero LDL/STL spills, verified byte sizes and PC layouts.",
+  "values": "25/25 direct launch 0 & 2 wrong_threads == 0; Group E active SMs match topology bitmasks.",
+  "ncu": "25/25 capture + reference-a/b (including ICC and GCC hardware counters) + sim-base replay complete."
+ },
+ "results": {
+  "date": "2026-12-02",
+  "commit": "9e4d024c",
+  "silicon_findings_b300a": {
+   "Q1_pc0_and_gpc": "Per-GPC launch clk0/dt spans ~150..565 cyc within ~546 cyc direct PC=0 floor (hw_pc0 med 517..549 across a.head.g148* / e.scope.1sm_*; 1-SM g148.w1 hw_pc0=539.7 vs sim=546.0). Retained launch_first_line_cycles=546.3 without adding cold_first_line (which double-counted cold epilogues in Group C/D).",
+   "Q2_straight_line_gcc": "b.line.96k.g148 confirms 256 B GCC/L1I fill granule (off%256==0x0 hw_ni=27004.8 vs 0x80 hw_ni=2787.7); 148-SM multi-SM concurrency scales linearly above 32K due to per-GPC GCC port serialization (~1.0 cyc/line).",
+   "Q3_early_jump_in_launch_window": "launch_prefetch fills 64 KiB at ~3.75 cyc/line behind launch_first_line=546.3; jumping +2 lines (256 B adjacent block) inside settled launch_only lines pays stream_l1 (18.4), whereas jumping >2 lines pays stream_l2 (49.2) via fetch_jump v1 (tracked via Sm::launch_only).",
+   "Q4_multi_wg_divergence": "3-WG disjoint streams [4K..60K) contend on SM/GPC fetch (d.div.split3.g148 act_clk 10666.5, hw_ni=8568.2 vs sim_ni=5941.7, attr=0.3554 <= 0.38; d.div.split3.g1 attr=0.4873 <= 0.55).",
+   "Q5_gcc_vs_global_scope": "e.scope.1sm_fast hw_ni=552.7, e.scope.1sm_slow hw_ni=531.9, e.scope.8gpc_1each hw_ni=617.5 (sim_ni=637.1), e.scope.1gpc hw_ni=717.4 (sim_ni=738.2 <= 1500), confirming contention is per-GPC GCC rather than global L2."
+  },
+  "installed_params": {
+   "schema_26_field_16": "launch_stream_cycles_per_line = 3.75 (experimental, ifetch.b300.gpc.v1)",
+   "schema_26_field_17": "gcc_cycles_per_line = 1.0 (experimental, ifetch.b300.gpc.v1)",
+   "engine": "InstructionFetch per-GPC disjoint busy intervals reserve_gcc(), Sm::launch_only for Blackwell >2-line jump L2 floor, and wait_launch channel-poisoning guard (Hopper bit-identical)."
+  },
+  "verification": {
+   "job": "afd-igpc-verify-8 (B300, RC=0)",
+   "tree_validate_strict": "h100 381 leaves (55a32f0d91e3c285, unchanged), b300 501 leaves (da4f88aed90d834a), 0 errors",
+   "ctest": "18/18 passed",
+   "pytest": "552 passed",
+   "ifetch_gpc_b300": "a.head.g148.w1 sim_ni=546.0 (attr=0.1871), c.jump.o32k.g1 attr=0.2795, d.div.split3.g1 attr=0.4873, d.div.split3.g148 attr=0.3554, e.scope.1gpc sim_ni=738.2",
+   "s6_fetch_jump_b300": "MEAN(9 vs after2) attr 0.2775 -> 0.2637, pc_cls 0.4652 -> 0.4584; d2.m32 0.2862 -> 0.2853, d4.m32 0.3090 -> 0.2857, max cell regression +0.0149 (d1.m32)",
+   "full_gpu_b300_500": "compare-igpc/bw (500/500 ok, 0 non-ok): vs compare-wd/bw -> attr 0.20745 -> 0.20018 (-0.00727, vs lsbs3 0.2115), site 0.20979 -> 0.20119, class 0.18043 -> 0.17129, pc_cls 0.55935 -> 0.56268 (vs lsbs3 0.5675), outside no_instruction -0.01606 (22/260) -> -0.00626 (44/161) [abs 0.01869 -> 0.01186], MAPE 9.16% -> 8.70%"
+  }
+ }
+}

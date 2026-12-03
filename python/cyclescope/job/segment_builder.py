@@ -83,6 +83,21 @@ _F32X2_ROOTS = frozenset(("FFMA2", "FADD2", "FMUL2"))
 _PLAIN_PRED = re.compile(r"U?P(T|[0-9]+)$")
 
 
+def _wide_multiply(opcode: str) -> bool:
+    """IMAD.WIDE / IMAD.HI: the addend (third source slot) is a 64-bit
+    register pair named by its low register (read_stage_queue v1: an
+    odd-numbered addend register is an illegal instruction)."""
+    parts = opcode.split(".")
+    return parts[0] == "IMAD" and ("WIDE" in parts[1:] or "HI" in parts[1:])
+
+
+def _pair_destination(static) -> bool:
+    """REGS destination-row flag bit1 (operand_ports v2): the instruction
+    writes a register pair -- IMAD.WIDE or an f32x2 class."""
+    parts = static.opcode.split(".")
+    return "WIDE" in parts[1:] or parts[0] in _F32X2_ROOTS
+
+
 def _operand_base(tok) -> str:
     """Operand token -> base name: leading - ~ ! and every | (abs bars,
     also around the name as in |R9|.reuse) stripped, then the name up
@@ -128,6 +143,7 @@ class _Builder:
         self._cap = None          # [(kind, *vals)] sector ops being recorded
         self._cap_before = None
         self._next_static_pc = None
+        self._next_active_mask = None
         self.msec_count = 0
         self.macc_count = 0
         self.inst_count = 0
@@ -207,10 +223,17 @@ class _Builder:
         statics = self.unit.statics
         for index, dyn in enumerate(insts):
             flow.reader = flow.readers.get(index)
-            self._next_static_pc = (statics[insts[index + 1].static_index].pc
-                                    if index + 1 < len(insts) else None)
+            if index + 1 < len(insts):
+                nxt = insts[index + 1]
+                self._next_static_pc = statics[nxt.static_index].pc
+                self._next_active_mask = nxt.active_mask
+            else:
+                self._next_static_pc = None
+                self._next_active_mask = None
             self.emit_instance(dyn, warp, flow)
         self._next_static_pc = None
+        self._next_active_mask = None
+        self._next_active_mask = None
         flow.reader = None
         self.tables["WARP"] += warp_row
 
@@ -321,7 +344,8 @@ class _Builder:
         operand_read, v5 addendum 1): bit0 reuse_served -- the static
         predecessor at pc - 16 carries the control-word reuse flag on
         this operand slot with the same register; bit1 pair -- 64-bit
-        source (.64-suffixed name or a pair-operand class); bit2
+        source (.64-suffixed name, a pair-operand class, or the addend
+        of IMAD.WIDE / IMAD.HI); bit2
         reuse_carrier -- this instruction's own control-word
         reuse_mask bit for the operand slot.  Falls back to all-zero
         flags when the operand tokens and the recorded source
@@ -344,6 +368,7 @@ class _Builder:
         pred = self._static_by_pc.get(static.pc - 16)
         pred_srcs = _source_slots(pred) if pred is not None else ()
         root = static.opcode.split(".", 1)[0]
+        wide = _wide_multiply(static.opcode)
         flags = []
         for j, tok in enumerate(srcs):
             if _register_id(_operand_base(tok)) is None:
@@ -357,7 +382,8 @@ class _Builder:
             if (".64" in tok or ".F32x2" in tok
                     or root in _PAIR_ROOTS
                     or (root in _F32X2_ROOTS
-                        and ".F32" not in tok)):
+                        and ".F32" not in tok)
+                    or (wide and j == 2)):
                 f |= 2
             if (static.control.reuse_mask >> j) & 1:
                 f |= 4
@@ -382,7 +408,8 @@ class _Builder:
         src_flags = self._src_flags(static)
         dst_ids = tuple(i for r in static.destination_registers
                         if (i := _register_id(r)) is not None)
-        key = (cls, src_ids, src_flags, dst_ids,
+        dst_flag = 2 if _pair_destination(static) else 0
+        key = (cls, src_ids, src_flags, dst_ids, dst_flag,
                static.predicate is not None,
                static.memory_space,
                (cw.read_barrier, cw.write_barrier, cw.wait_mask & 0xFF,
@@ -401,7 +428,7 @@ class _Builder:
             regs += sf.REGS.pack_row((rid | (fl << 24),))
         destination_begin = len(regs) // sf.REGS.size
         for rid in dst_ids:
-            regs += sf.REGS.pack_row((rid,))
+            regs += sf.REGS.pack_row((rid | (dst_flag << 24),))
         cw = static.control
         self.tables["TMPL"] += sf.TMPL.pack_row((
             self.string_offset(cls),
@@ -423,7 +450,7 @@ class _Builder:
             count.to_bytes(4, "little")
 
     @staticmethod
-    def _uses_key(dyn, flow, cls, next_pc):
+    def _uses_key(dyn, flow, cls, next_pc, next_active_mask=None):
         """Memoization key covering every input the axis functions read
         (spec §3.5); no object identity."""
         ops = dyn.operands
@@ -448,8 +475,9 @@ class _Builder:
                 ops_key,
                 flow.cpasync_count if flow is not None else 0,
                 (reader[0].opcode, reader[1]) if reader else None,
-                # the branch_taken axis reads the next instance's pc
+                # the branch_taken / branch_divergent axes read the next instance
                 next_pc,
+                next_active_mask,
                 cls)
 
     def compute_uses(self, static, dyn, warp, flow=None, cls=None):
@@ -458,14 +486,17 @@ class _Builder:
             return ()
         raw = getattr(dyn, "raw_key", None) or None
         reader = flow.reader if flow is not None else None
+        next_am = getattr(self, "_next_active_mask", None)
         if raw is not None:
             key = (raw, flow.cpasync_count if flow is not None else 0,
                    (reader[0].opcode, reader[1]) if reader else None,
-                   # the branch_taken axis reads the next instance's pc
+                   # the branch_taken / branch_divergent axes read the next instance
                    self._next_static_pc,
+                   next_am,
                    cls)
         else:
-            key = self._uses_key(dyn, flow, cls, self._next_static_pc)
+            key = self._uses_key(dyn, flow, cls, self._next_static_pc,
+                                 next_am)
         cached = self._uses_cache.get(key)
         if cached is not None:
             return cached
@@ -560,7 +591,8 @@ class _Builder:
         return axes_mod.AxisContext(
             unit=self.unit, launch=self._launch_obj, warp=warp,
             flow=flow, rules=self.rules,
-            next_static_pc=self._next_static_pc)
+            next_static_pc=self._next_static_pc,
+            next_active_mask=getattr(self, "_next_active_mask", None))
 
     def emit_semantics(self, static, dyn=None, warp=None) -> int:
         """2b-2: SEMA row only when the decoder produces semantics."""
@@ -599,7 +631,7 @@ class _Builder:
                     (index, rank, credit, pad))
         slots = sem_mod.pack_fields(row.kind, **fields)
         self.tables["SEMA"] += sf.SEMA.pack_row(
-            (row.kind, row.flags, 0, *slots))
+            (row.kind, row.flags, row.earliest_issue, *slots))
         self.sema_count += 1
         return index
 

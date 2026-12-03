@@ -12,19 +12,19 @@
     "cycles": {
      "model": {
       "kind": "constant",
-      "value": 112
+      "value": 0
      },
      "sources": [
-      "hopper.28c53171ee3e2b578f629b54"
+      "wgmma_basic.h100.v1"
      ]
     },
     "enabled": {
      "model": {
       "kind": "constant",
-      "value": 1
+      "value": 0
      },
      "sources": [
-      "hopper.28c53171ee3e2b578f629b54"
+      "wgmma_basic.h100.v1"
      ]
     }
    },

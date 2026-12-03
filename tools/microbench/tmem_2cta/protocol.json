@@ -1,0 +1,71 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "tmem_2cta",
+ "version": 1,
+ "frozen_before_data": true,
+ "date": "2026-11-26",
+ "kind": "survey (read-only; nothing installed from this protocol): Blackwell cta_group::2 (2CTA) tcgen05 command queue behavior, cta_group::1 beat scaling (N=64/128/256) for MMA L2 release ratio, UTCQMMA (fp8) queue behavior, and UTCBAR L1 drain spacing",
+ "mechanisms": [
+  "blackwell.tmem (tcgen05 command queue: cta_group::2 vs cta_group::1 L1/L2 depth and release, UTCQMMA, UTCBAR drain spacing)"
+ ],
+ "devices": [
+  "b300"
+ ],
+ "nvcc_flags": "-O3 -std=c++17 -gencode arch=compute_103a,code=sm_103a --ptxas-options=-v",
+ "motivation": "Stage 4B tmem_basic_timing v1 (build-22081684) improved all 10 B300 full-GPU error layers (MAPE 9.38% -> 9.07%), but exposed three specific open questions: (1) all top 12 mio_throttle overshoots on B300 full-GPU 500 are cta_group::2 (2CTA) BLF kernels (UTCHMMA.2CTA / UTCQMMA.2CTA hw ~0.0001 vs sim ~0.015), because tmem_basic v1 only measured cta_group::1; (2) tcgen05_mma_l2_release_ratio = 0.5 was measured only at beat=64 (marked experimental) and needs verification at beat=32 (N=64) and beat=128 (N=256) plus UTCQMMA (fp8); (3) umma.bar.n8 transition PC #8 missed by 1.14 cycles because UTCBAR's L1 drain spacing was assumed equal to UTCHMMA (6.0 cyc) rather than isolated directly.",
+ "questions": [
+  "Q1 (2CTA L1/L2 queue depth and backpressure): In a 2-CTA cluster (__cluster_dims__(2,1,1), leader CTA 0 issuing cta_group::2 ops), at which command index does mio_throttle first appear for UTCHMMA.2CTA (n=1,4,6,8,12,16 at N=128 and n=8,16 at N=256), UTCQMMA.2CTA (n=8 at N=128,256), UTCCP.2CTA (n=8,16), UTCBAR.2CTA (8x alternating), and 4 UTCHMMA.2CTA + 8 UTCCP.2CTA mixed?",
+  "Q2 (1CTA MMA beat scaling & L2 release rule): For cta_group::1 UTCHMMA at N=64 (beat=32), N=128 (beat=64 control), and N=256 (beat=128), does the L2 slot release scale as 0.5*beat, constant offset, or beat-constant? Does 1CTA UTCQMMA (fp8 e4m3, N=128 and N=256) obey the exact same queue depths and release rule as UTCHMMA?",
+  "Q3 (UTCBAR L1 drain spacing): In 1cta.bar.c4 (4x {UTCHMMA(N=128); UTCBAR}), what is UTCBAR's exact L1 drain interval (cycles from prior head departure to UTCBAR departure, isolating #5/#6/#7/#8)?"
+ ],
+ "cells": [
+  {"cell": "2cta.mma.n128.c1",  "group": "GA_2CTA_MMA", "cg": 2, "kind": "f16", "m": 256, "n": 128, "count": 1,  "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA f16 m256n128k16 baseline (1 MMA + 1 UTCBAR.2CTA)"},
+  {"cell": "2cta.mma.n128.c4",  "group": "GA_2CTA_MMA", "cg": 2, "kind": "f16", "m": 256, "n": 128, "count": 4,  "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA f16 N=128: 4 MMA + UTCBAR (tests whether #5 stalls as in 1CTA)"},
+  {"cell": "2cta.mma.n128.c6",  "group": "GA_2CTA_MMA", "cg": 2, "kind": "f16", "m": 256, "n": 128, "count": 6,  "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA f16 N=128: 6 MMA + UTCBAR"},
+  {"cell": "2cta.mma.n128.c8",  "group": "GA_2CTA_MMA", "cg": 2, "kind": "f16", "m": 256, "n": 128, "count": 8,  "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA f16 N=128: 8 MMA + UTCBAR"},
+  {"cell": "2cta.mma.n128.c12", "group": "GA_2CTA_MMA", "cg": 2, "kind": "f16", "m": 256, "n": 128, "count": 12, "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA f16 N=128: 12 MMA + UTCBAR"},
+  {"cell": "2cta.mma.n128.c16", "group": "GA_2CTA_MMA", "cg": 2, "kind": "f16", "m": 256, "n": 128, "count": 16, "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA f16 N=128: 16 MMA + UTCBAR (reveals exact L1/L2 depth & steady-state beat)"},
+  {"cell": "2cta.mma.n256.c8",  "group": "GA_2CTA_MMA", "cg": 2, "kind": "f16", "m": 256, "n": 256, "count": 8,  "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA f16 m256n256k16 (beat=128, BLF-BF16 shape): 8 MMA + UTCBAR"},
+  {"cell": "2cta.mma.n256.c16", "group": "GA_2CTA_MMA", "cg": 2, "kind": "f16", "m": 256, "n": 256, "count": 16, "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA f16 m256n256k16 (beat=128): 16 MMA + UTCBAR"},
+
+  {"cell": "2cta.qmma.n128.c8", "group": "GB_2CTA_OTHER", "cg": 2, "kind": "f8f6f4", "m": 256, "n": 128, "count": 8,  "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA fp8 e4m3 m256n128k32: 8 UTCQMMA.2CTA + UTCBAR"},
+  {"cell": "2cta.qmma.n256.c8", "group": "GB_2CTA_OTHER", "cg": 2, "kind": "f8f6f4", "m": 256, "n": 256, "count": 8,  "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA fp8 e4m3 m256n256k32 (BLF-FP8 shape): 8 UTCQMMA.2CTA + UTCBAR"},
+  {"cell": "2cta.cp.c8",        "group": "GB_2CTA_OTHER", "cg": 2, "kind": "cp",     "m": 256, "n": 128, "count": 8,  "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA UTCCP.T.S.2CTA.4x32dp128bit: 8 copy + UTCBAR"},
+  {"cell": "2cta.cp.c16",       "group": "GB_2CTA_OTHER", "cg": 2, "kind": "cp",     "m": 256, "n": 128, "count": 16, "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA UTCCP.T.S.2CTA.4x32dp128bit: 16 copy + UTCBAR"},
+  {"cell": "2cta.bar.c8",       "group": "GB_2CTA_OTHER", "cg": 2, "kind": "bar",    "m": 256, "n": 128, "count": 8,  "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA 8x alternating {UTCHMMA.2CTA(N=128); UTCBAR.2CTA}"},
+  {"cell": "2cta.mix",          "group": "GB_2CTA_OTHER", "cg": 2, "kind": "mix",    "m": 256, "n": 128, "count": 12, "iters": 64, "cta_grid": 2, "warps_per_cta": 4, "note": "2CTA shared queue: 4 UTCHMMA.2CTA(N=128) + 8 UTCCP.2CTA + UTCBAR.2CTA"},
+
+  {"cell": "1cta.mma.n64.c8",   "group": "GC_1CTA_BEAT", "cg": 1, "kind": "f16",    "m": 128, "n": 64,  "count": 8, "iters": 64, "cta_grid": 1, "warps_per_cta": 4, "note": "1CTA f16 m128n64k16 (beat=32): tests L2 release ratio at beat=32"},
+  {"cell": "1cta.mma.n128.c8",  "group": "GC_1CTA_BEAT", "cg": 1, "kind": "f16",    "m": 128, "n": 128, "count": 8, "iters": 64, "cta_grid": 1, "warps_per_cta": 4, "note": "1CTA f16 m128n128k16 (beat=64): control matching tmem_basic umma.n8"},
+  {"cell": "1cta.mma.n256.c8",  "group": "GC_1CTA_BEAT", "cg": 1, "kind": "f16",    "m": 128, "n": 256, "count": 8, "iters": 64, "cta_grid": 1, "warps_per_cta": 4, "note": "1CTA f16 m128n256k16 (beat=128): tests L2 release ratio at beat=128"},
+  {"cell": "1cta.qmma.n128.c8", "group": "GC_1CTA_BEAT", "cg": 1, "kind": "f8f6f4", "m": 128, "n": 128, "count": 8, "iters": 64, "cta_grid": 1, "warps_per_cta": 4, "note": "1CTA fp8 e4m3 m128n128k32: tests UTCQMMA queue vs UTCHMMA"},
+  {"cell": "1cta.qmma.n256.c8", "group": "GC_1CTA_BEAT", "cg": 1, "kind": "f8f6f4", "m": 128, "n": 256, "count": 8, "iters": 64, "cta_grid": 1, "warps_per_cta": 4, "note": "1CTA fp8 e4m3 m128n256k32: tests UTCQMMA beat=128"},
+  {"cell": "1cta.bar.c4",       "group": "GC_1CTA_BEAT", "cg": 1, "kind": "bar",    "m": 128, "n": 128, "count": 4, "iters": 64, "cta_grid": 1, "warps_per_cta": 4, "note": "1CTA 4x alternating {UTCHMMA(N=128); UTCBAR}: isolates UTCBAR L1 drain spacing"}
+ ],
+ "sass_gate": {
+  "required": true,
+  "rules": [
+   "0 LDL/STL spills in timed region",
+   "Exact target UTCHMMA/UTCQMMA/UTCCP/UTCBAR opcode counts inside the timed SR_CLOCK window for all 20 cells (including .2CTA qualifier on all GA/GB cells)"
+  ]
+ },
+ "data_collection": {
+  "direct_value_check": "All 20 cells must produce 0 wrong threads (D accumulator readback matches expected K * count * iters or copy fill matches expected words)",
+  "capture_and_reference": "1 capture + 2 hardware ncu reference passes (reference-a, reference-b) + baseline replay with build-22081684 on all 20 cells"
+ },
+ "not_allowed": "No engine/tree/mapping changes in this survey step; no full-GPU tuning; no Hopper or python/cyclescope/stall/ edits.",
+ "addenda": [
+  {
+   "date": "2026-11-27",
+   "before_gpu_data": true,
+   "when": "probe launch fix (s4-bw-tmem-2cta-s1): first run launched via <<<>>> through a function pointer produced cuLaunchKernel (cluster=[1,1,1]); quarantined in quarantine-noncluster-job1. Switched host launch to explicit cudaLaunchKernelEx + cudaLaunchAttributeClusterDimension and added --pcs flag to brief.py; verified cuLaunchKernelEx cluster=[2,1,1] in capture."
+  },
+  {
+   "date": "2026-11-27",
+   "when": "readings (clone s4-bw-2cta-s1, job s4-bw-tmem-2cta-s1 on queue/B300 <gpu-node>; root $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_2cta; 20/20 SASS gate clean with 0 ELECT in timed windows, 20/20 direct values 0 wrong threads, 20/20 capture cluster=[2,1,1]/[1,1,1], 20/20 reference-a & reference-b, 20/20 build-22081684 replay; tmem_2cta_RC=0). Nothing installed.",
+   "Q1_2CTA_queue": "Across all 14 cta_group::2 cells (2cta.mma.n128.c{1,4,6,8,12,16}, 2cta.mma.n256.c{8,16}, 2cta.qmma.n{128,256}.c8, 2cta.cp.c{8,16}, 2cta.bar.c8, 2cta.mix): ops #1..#4 always have 0.00 mio_throttle (same per-warp L1 depth=4 as 1CTA), #5 stalls ~8-10 cyc for MMA (~6-7 cyc for cp; same L1 latency ~12 cyc), and ALL subsequent ops #6..#17 stall ONLY at the L1 drain rate (~5-7 cyc for UTCHMMA.2CTA/UTCQMMA.2CTA/UTCBAR.2CTA, ~3-4 cyc for UTCCP.2CTA) — ZERO L2 backpressure even at 16 back-to-back N=256 UTCHMMA.2CTA + UTCBAR.2CTA (2048 cyc of MMA; HW mio_throttle #6..#17 ~4-8 cyc vs build-22081684 SIM 57-127 cyc). Therefore cta_group::2 commands do NOT occupy or stall on the 1CTA L2=2 cap (downstream pair buffer depth > 16, unmeasured beyond 17 commands).",
+   "Q2_1CTA_beat_and_qmma": "Across all 5 1CTA MMA cells (N=64/128/256, both UTCHMMA f16 and UTCQMMA fp8 e4m3): (a) UTCQMMA is bit-for-bit identical in direct clocks and per-PC mio_throttle to UTCHMMA at the same N (804.047 cyc at N=128, 1339.047 cyc at N=256); (b) #7 mio_throttle is CONSTANT ~28.5 cyc across ALL THREE shapes (N=64: 28.4, N=128: 29.1/28.0, N=256: 28.4/28.9), proving MMA L2 slot release is a constant 36.0 cycles from SMEM operand-read start (12+36-19=29.0), refuting the v1 experimental 0.5*beat rule (which gave 17 at N=64 and 57 at N=256); (c) steady-state #8/#9 mio_throttle scales with SMEM operand-read duration (bytes / 128 B/cyc = op_read: N=64 -> 48 cyc, HW 46.1/47.1; N=128 -> 64 cyc, HW 62.6/64.4; N=256 -> 96 cyc, HW 96.3/95.6 even though compute beat=128 and total kernel cycles match beat=128 within 0.2%!). Proves 1CTA L2=2 tracks the per-SM SMEM operand-read frontier (op_read for MMA, copy_dur for UTCCP), not the tensor compute beat.",
+   "Q3_UTCBAR_drain": "In 1cta.bar.c4 (4x {UTCHMMA(N=128); UTCBAR}), HW mio_throttle is [0,0,0,0, 7.9, 3.9, 7.9, 21.6]. With constant MMA L2 release = 36.0 cyc and unchanged L1 drain (6/4/6), toy model predicts 1cta.bar.c4 = [0,0,0,0, 8.0, 5.0, 5.0, 23.0] and fixes the sole J3 miss from tmem_basic v1 (umma.bar.n8 #8 moves from 19.0 -> 23.0 vs HW 25.8, err 0.045)."
+  }
+ ]
+}

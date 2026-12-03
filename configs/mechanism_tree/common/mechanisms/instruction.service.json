@@ -2797,6 +2797,39 @@
         },
         "single_source_issue_interval_cycles": {
             "kind": "constant"
+        },
+        "return_interval_cycles": {
+            "kind": "constant"
+        },
+        "return_chain": {
+            "kind": "constant"
+        },
+        "sm_service_interval_cycles": {
+            "kind": "constant"
+        },
+        "warp_inflight_group": {
+            "kind": "constant"
+        },
+        "stage_micro_ops": {
+            "kind": "constant"
+        },
+        "pair_destination_stage_micro_ops": {
+            "kind": "constant"
+        },
+        "stage_admit_count": {
+            "kind": "constant"
+        },
+        "stage_residence_cycles": {
+            "kind": "constant"
+        },
+        "stage_slot_direct_cycles": {
+            "kind": "constant"
+        },
+        "stage_slot_parked_cycles": {
+            "kind": "constant"
+        },
+        "stage_slot_resource": {
+            "kind": "constant"
         }
     }
 }

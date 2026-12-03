@@ -44,6 +44,14 @@
   "owner": "capture",
   "unit": "count"
  },
+ "branch_divergent": {
+  "discrete_ok": true,
+  "kind": "int",
+  "maximum": 1,
+  "minimum": 0,
+  "owner": "capture",
+  "unit": "count"
+ },
  "branch_taken": {
   "discrete_ok": true,
   "kind": "int",
@@ -78,6 +86,14 @@
  "control_path_count": {
   "kind": "int",
   "maximum": 4294967295,
+  "minimum": 0,
+  "owner": "capture",
+  "unit": "count"
+ },
+ "control_register_target": {
+  "discrete_ok": true,
+  "kind": "int",
+  "maximum": 1,
   "minimum": 0,
   "owner": "capture",
   "unit": "count"

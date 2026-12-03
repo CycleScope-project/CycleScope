@@ -138,6 +138,20 @@ def test_predicated_off_preexit(ctx):
         SemanticsKind.dependents_launch
 
 
+def test_nanosleep_syncs_diverged_flag(ctx):
+    from cyclescope.job.semantics import SEMA_FLAG_DIVERGED, SEMA_FLAG_SYNCS
+    conv = _dec(_static("NANOSLEEP.SYNCS"),
+                _dyn(mask=0xFFFFFFFF, uniform={"op0": 1000}), ctx, 0, 0)
+    assert conv is not None and conv.flags == SEMA_FLAG_SYNCS
+    div = _dec(_static("NANOSLEEP.SYNCS"),
+               _dyn(mask=0x1, uniform={"op0": 1000}), ctx, 0, 0)
+    assert div is not None
+    assert div.flags == (SEMA_FLAG_SYNCS | SEMA_FLAG_DIVERGED)
+    plain = _dec(_static("NANOSLEEP"),
+                 _dyn(mask=0x1, uniform={"op0": 100}), ctx, 0, 0)
+    assert plain is not None and plain.flags == 0
+
+
 def test_predicated_off(ctx):
     assert _dec(_static("BAR.SYNC"), _dyn(mask=0, pred=0),
                   ctx, 0, 0) is None

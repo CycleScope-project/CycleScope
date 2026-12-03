@@ -170,13 +170,22 @@
      "kind": "linear",
      "points": [
       [
+       256,
+       290.3
+      ],
+      [
+       8192,
+       388.3
+      ],
+      [
        16384,
        496.154296875
       ]
      ]
     },
     "sources": [
-     "tma_forms.h100.r3"
+     "tma_forms.h100.r3",
+     "tma_basic.h100.s5.v1"
     ]
    },
    "enabled": {

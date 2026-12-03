@@ -169,6 +169,7 @@ def _launch_doc(launch, segments, missing: dict,
             if k not in unsupported},
         "occupancy_active_clusters": launch.occupancy_active_clusters,
         "function_prior_launches": launch.function_prior_launches,
+        "function_code_bytes": launch.function_code_bytes,
         "reference_sm_clock_khz": launch.reference_sm_clock_khz,
         "reference_cache_control": launch.reference_cache_control,
         "placements": {
@@ -205,6 +206,7 @@ def _facts_launch(facts_dir: Path):
         occupancy_active_clusters=launch_doc.get(
             "occupancy_active_clusters") or 0,
         function_prior_launches=launch_doc.get("function_prior_launches", 0),
+        function_code_bytes=launch_doc.get("function_code_bytes", 0),
         reference_sm_clock_khz=launch_doc.get("reference_sm_clock_khz")
         or 0,
         reference_cache_control=launch_doc.get("reference_cache_control")

@@ -1,10 +1,16 @@
 {
- "doc": "operand reads from the general-purpose register file, at most reads_per_cycle per SMSP per cycle, pipelined fetch (protocol dispatch_contention v4 OP2p)",
+ "doc": "operand reads from the general-purpose register file: collector 2 = at most reads_per_cycle per SMSP per cycle, pipelined fetch (protocol dispatch_contention v4 OP2p); collector 3 / 4 = one read per parity bank port per cycle in issue order, reads start read_latency_cycles after issue, queue_entries instructions with reads in flight (protocol operand_ports); collector 5 = the same ports with a pipe of read_latency_cycles places in front of the read stage that does not compress: a micro-op waiting at the stage holds the SMSP's issue, stall counts and SMSP unit intervals do not run in the held cycles (protocol read_stage_queue v2; queue_entries is not read)",
  "field_models": {
   "collector": {
    "kind": "constant"
   },
   "enabled": {
+   "kind": "constant"
+  },
+  "queue_entries": {
+   "kind": "constant"
+  },
+  "read_latency_cycles": {
    "kind": "constant"
   },
   "reads_per_cycle": {

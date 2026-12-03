@@ -39,7 +39,7 @@ against a workload.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/record-dark.svg">
-    <img src="docs/assets/record-light.svg" alt="The issue journal of one thread block: eight warps over 15,787 cycles, coloured by what each warp was waiting for" width="100%">
+    <img src="docs/assets/record-light.svg" alt="The issue journal of one thread block: eight warps over 15,642 cycles, coloured by what each warp was waiting for" width="100%">
   </picture>
 </p>
 
@@ -111,7 +111,7 @@ Nsight Compute measured on the GPU for the same launch:
 
 | case | instructions | simulated cycles | hardware cycles | error |
 |---|---|---|---|---|
-| `deepgemm_einsum_05` | 357,980 | 15,787 | 15,625 | 1.04 % |
+| `deepgemm_einsum_05` | 357,980 | 15,642 | 15,625 | 0.11 % |
 
 `bash examples/run_examples.sh` runs all ten. To get the per-instruction
 record, install the command and add `--ledgers`:
@@ -200,16 +200,17 @@ available in Chinese under [docs/zh](docs/zh/README.md).
 
 ## In progress
 
-Stall attribution is being calibrated on the
-[`stall-attribution`](https://github.com/CycleScope-project/CycleScope/tree/stall-attribution) branch. The goal is to bring the simulation
-in step with Nsight Compute beyond the total cycle count: why a warp
+Stall attribution is being calibrated against Nsight Compute. The goal
+is to bring the simulation in step with it beyond the total cycle
+count: why a warp
 waits, and which instruction that wait lands on, should match what
 `ncu` reports for the same launch. You can then put a CycleScope run
 next to an `ncu` profile at whatever granularity you work at: the
 whole kernel, a stall class, or a single instruction.
 
-The branch is work in progress, and its cycle accuracy currently
-trails `main`.
+The work so far is in `main` (`cyclescope stall` compares a run with
+hardware stall sampling); it continues on the
+[`stall-attribution`](https://github.com/CycleScope-project/CycleScope/tree/stall-attribution) branch.
 
 ## Accuracy
 
@@ -227,12 +228,14 @@ Nsight Compute measures for the same launch on the GPU.
 
 | GPU | Kernels | Mean error (MAPE) | 90th-percentile error | Median simulated / hardware |
 |---|---|---|---|---|
-| NVIDIA H100 (Hopper) | 500 | 7.93 % | 17.2 % | 0.947 |
-| NVIDIA B300 (Blackwell) | 500 | 7.64 % | 14.8 % | 0.952 |
+| NVIDIA H100 (Hopper) | 500 | 6.74 % | 15.7 % | 0.961 |
+| NVIDIA B300 (Blackwell) | 500 | 7.11 % | 14.0 % | 0.957 |
 
 The per-kernel results behind this table are in
 `suites/<arch>/full_gpu/results/`, and the per-instruction records of
-every kernel in [CycleScope-records](https://github.com/CycleScope-project/CycleScope-records).
+every kernel in [CycleScope-records](https://github.com/CycleScope-project/CycleScope-records)
+(its release `v1` was produced by CycleScope `v0.1.0`, whose cycle
+counts differ from the current engine's).
 [Accuracy and validation](docs/en/release-validation.md) describes how
 the reference is taken, what else was checked, and what was not.
 

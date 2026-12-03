@@ -1477,14 +1477,16 @@ int main() {
     MemoryConfig c9 = cfg;
     c9.store_l2_bytes_per_cycle = 32;   // 1 cycle/sector drain
     c9.store_orders_loads = true;
-    const auto seq = [&](bool sw, bool ord, std::uint32_t store_sm) {
+    const auto seq = [&](bool sw, bool ord, std::uint32_t store_sm,
+                           bool tma = false) {
       MemoryConfig c = c9; c.store_orders_loads = sw;
       MemoryHierarchy m(c);
       MemorySector a = sec(0xe00000);
       L(m, 0, 0, &a, 1);                       // L1-resident
       std::vector<MemorySector> st;
       for (int i = 0; i < 64; ++i) st.push_back(sec(0xf00000 + i * 32));
-      m.store(store_sm, 2000, st.data(), st.size(), false, 0);
+      m.store(store_sm, 2000, st.data(), st.size(), false, 0, nullptr,
+              1.0, false, false, tma);
       return m.load(0, 2000, &a, 1, true, nullptr, nullptr, nullptr,
                     nullptr, nullptr, nullptr, false, false, ord);
     };
@@ -1492,9 +1494,11 @@ int main() {
     const std::uint64_t a_off = seq(false, true, 0);   // switch off
     const std::uint64_t b_nord = seq(true, false, 0);  // not ordered
     const std::uint64_t c_sm1 = seq(true, true, 1);    // store on SM 1
+    const std::uint64_t d_tma = seq(true, true, 0, true);  // async TMA store
     assert(a_on >= a_off + 60);       // (a) waits for the store port
     assert(b_nord == a_off);          // (b) unordered load unaffected
     assert(c_sm1 == a_off);           // (c) only this SM's stores count
+    assert(d_tma == a_off);           // (d) async TMA store does not order
   }
   // --- load_port line_granular: a request pays one full line of
   // port time per distinct line routed to a port -------------------
@@ -1925,6 +1929,47 @@ int main() {
       assert(t == 500);
       assert(mh.tele.dram_sectors == 1);
     }
+  }
+  // constant_bank2 v1: compiler constant bank 2 is preloaded like bank 0
+  // (no 256 B block_fetch and no h100 bank0_block_fetch), while bank 3/4
+  // still fetch 256 B blocks and bank 0 still pays bank0_block_fetch on
+  // large code spans.
+  {
+    MemoryConfig cp = cfg;
+    cp.const_enabled = true;
+    cp.const_line_bytes = 64;
+    cp.const_capacity = 65536;
+    cp.const_vfirst = 100;
+    cp.const_vreread = 27;
+    cp.const_ufirst = 69;
+    cp.const_ureread = 19;
+    cp.const_block_bytes = 256;
+    cp.const_block_fetch = 595;
+    cp.const_bank0_block_fetch = 321;
+    cp.const_bank0_preload_code_bytes = 2048;
+    cp.const_code_span_bytes = 65536;
+    MemoryHierarchy mh(cp);
+    std::uint8_t hk = 0;
+    const std::uint64_t b2a = (2ull << 32) | 0x40;
+    const std::uint64_t b2b = (2ull << 32) | 0x100;
+    assert(mh.constant(0, 0, 100, b2a, 4, false, &hk, 0) == 200);
+    assert(hk == 5);
+    assert(mh.constant(0, 0, 110, b2b, 4, false, &hk, 0) == 210);
+    assert(hk == 5);
+    assert(mh.constant(0, 0, 300, (2ull << 32) | 0x60, 4, false, &hk, 0) == 327);
+    assert(hk == 3);
+    std::uint8_t hc = 0;
+    assert(mh.constant_uniform_hold(0, 0, 100, b2a, &hc, true, 0) == 169);
+    assert(hc == 5);
+    mh.set_const_launch_hold(0, 500);
+    assert(mh.constant(0, 0, 100, (2ull << 32) | 0x200, 4, false, &hk, 0) == 600);
+    assert(hk == 5);
+    assert(mh.constant(0, 0, 600, (3ull << 32) | 0x40, 4, false, &hk, 0) == 1295);
+    assert(hk == 6);
+    assert(mh.constant(0, 0, 600, (4ull << 32) | 0x40, 4, false, &hk, 0) == 1295);
+    assert(hk == 6);
+    assert(mh.constant(0, 0, 600, 0x40, 4, false, &hk, 0) == 1021);
+    assert(hk == 6);
   }
   std::puts("memory_hierarchy_test ok");
   return 0;

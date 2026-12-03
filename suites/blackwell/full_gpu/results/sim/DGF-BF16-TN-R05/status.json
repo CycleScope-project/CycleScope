@@ -7,22 +7,22 @@
  "dropped_polls": 71720,
  "missing": 0,
  "unsupported": 0,
- "issued": 747084,
- "completed": 747084,
- "cycles": 17004,
+ "issued": 746815,
+ "completed": 746815,
+ "cycles": 17706,
  "hard": 0,
  "walls": {
-  "convert": 4.5,
-  "segments": 0.0,
-  "build": 0.3,
-  "sim": 2.9,
-  "total": 7.7
+  "convert": 5.8,
+  "segments": 0.1,
+  "build": 0.5,
+  "sim": 3.1,
+  "total": 9.5
  },
  "rss_kb": {
-  "convert": 256612,
-  "segments": 256612,
-  "build": 256612,
-  "sim": 299368
+  "convert": 256628,
+  "segments": 256628,
+  "build": 256628,
+  "sim": 314584
  },
  "hw_cycles": 19696.0,
  "reference_cache_control": "all",

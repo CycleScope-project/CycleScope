@@ -9,20 +9,20 @@
  "unsupported": 0,
  "issued": 15728640,
  "completed": 15728640,
- "cycles": 44613,
+ "cycles": 40813,
  "hard": 0,
  "walls": {
-  "convert": 16.0,
-  "segments": 0.1,
-  "build": 2.2,
-  "sim": 42.5,
-  "total": 60.9
+  "convert": 20.5,
+  "segments": 14.2,
+  "build": 3.4,
+  "sim": 60.2,
+  "total": 98.3
  },
  "rss_kb": {
-  "convert": 230644,
-  "segments": 230644,
-  "build": 230644,
-  "sim": 1946080
+  "convert": 230924,
+  "segments": 230924,
+  "build": 230924,
+  "sim": 2006524
  },
  "hw_cycles": 41989.0,
  "reference_cache_control": "all",

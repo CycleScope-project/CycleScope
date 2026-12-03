@@ -1,0 +1,76 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "wgmma_dispatch_v2",
+ "version": 2,
+ "frozen_before_gpu": true,
+ "date": "2026-12-02",
+ "supersedes": "wgmma_dispatch v1 (valid silicon baseline, but v1 streams executed with near-zero overlap against active WGMMA execution: ptxas hoisted 14/16 self-stream ops before HGMMA#2 (< active_from), and other-mode WG1 finished 32 ops before WG0 reached active_from)",
+ "mechanisms": [
+  "hopper.wgmma.register_file_issue_steal (dispatch_stall vs wait attribution)",
+  "coresident multi-WG WGMMA + FP/FMNMX/F2FP/MUFU/IADD3/UNI overlap",
+  "pipelined WGMMA + strided 16MB LDGSTS + IADD3 (triton_grouped_gemm_02 skeleton)"
+ ],
+ "devices": {
+  "h100": "sm_90a pod (maintain + H100, compat image)"
+ },
+ "question": "When FP/ALU/MUFU/UNI/LDGSTS streams truly overlap active HGMMA/QGMMA execution in SASS (both self-WG and 2/3-WG other-WG), which instructions incur ncu dispatch_stall vs wait vs misc vs mio_throttle, and at what per-PC cycle cost?",
+ "cells": {
+  "count": 21,
+  "grid": 132,
+  "n": 32,
+  "smem_bytes": 49152,
+  "groups": {
+   "self": "1 WG (block=128): 8x WGMMA + commit_group + bar.sync 0 + 64 stream ops + bar.sync 0 + wait_group 0",
+   "self_pipe": "1 WG (block=128): 8x HGMMA + commit_group + wait_group 1 + bar.sync 0 + 16x (IADD3 + strided 16MB LDGSTS) + cp.async.wait_group 0",
+   "other": "2 or 3 WGs (block=256/384): bar.sync 0; WG0 executes 12x WGMMA while WG1(/WG2) runs 16-op dependent integer spin (~64 cyc) behind a data-dependent branch then 128 stream ops (64 for mufu)",
+   "ctrl": "no-WGMMA controls: ctrl.w1.fadd_nr, ctrl.w3.fadd_nr, ctrl.w1.ldgsts"
+  }
+ },
+ "sass_gate": {
+  "required_opcodes": "Every cell checks stream opcode presence, WGMMA opcode presence when G>0, zero LDL/STL spill, and for fadd_ru >= 8 .reuse flags in loop.",
+  "ordering": "In self mode, >= 75% of stream instructions must sit strictly after the last HGMMA/QGMMA offset and before WARPGROUP.DEPBAR.LE. In self_pipe, >= 16 LDGSTS sit strictly after WARPGROUP.DEPBAR.LE and BAR.SYNC. In other mode, >= 96 (48 for mufu) stream instructions sit strictly after the dependent spin BRA."
+ },
+ "judging": {
+  "usable": "check_values wrong_threads==0 on launch 0 & 2; all 21 probes pass SASS opcode+ordering gates; ncu passes a+b succeed with metrics+source",
+  "diagnostic": "Compare per-PC hw_classes vs sim_classes across dispatch_stall, wait, misc, mio_throttle, not_selected on stream PCs to freeze Topic 3 engine/leaf mechanism."
+ },
+ "results": {
+  "h100_silicon_and_replay": {
+   "artifact_dir": "$CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/attr-front-dispatch/wgmma_dispatch_v2/h100",
+   "usable_cells": "19/21 replayed cleanly (21/21 wrong_threads==0; 2 out-of-range 3-WG multi-PC cells missing stall_ledger in baseline and post-fix traces)",
+   "metrics_before": {
+    "mean_attr": 0.3364,
+    "mean_site": 0.1801,
+    "mean_pc": 0.3901,
+    "mean_pc_cls": 0.4583
+   },
+   "metrics_after_3c448d84": {
+    "mean_attr": 0.2033,
+    "mean_site": 0.1703,
+    "mean_pc": 0.3009,
+    "mean_pc_cls": 0.3431
+   },
+   "installed_mechanism": "Hopper WGMMA [active_from, complete) steals SM-wide across all warpgroups on fma_smsp, fmaheavy_smsp, and alu_smsp (leaving uniform_smsp and xu_smsp untouched); collector 5 emits operand_collector -> dispatch_stall without overriding w.control_floor, serves .reuse normally, and skips s.stalled when arch_semantic_blocked is true (8a6a10f1, 0972f199, 3c448d84)"
+  },
+  "gates": {
+   "tree_validate_strict": "h100 381 leaves (151 measured), b300 501 leaves, 0 violations",
+   "ctest": "18/18 passed",
+   "pytest": "552 passed, 1 warning",
+   "control_indirect_h100": "MEAN(18) attr=0.0713, pc_cls=0.1091 (0 regression)",
+   "full_500_h100_compare_wd2": {
+    "artifact_dir": "$CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/attr-front-dispatch/compare-wd2/hp",
+    "ok": "500/500",
+    "attr": "0.1998 (vs compare-ci 0.2097, lsbs3 0.2103)",
+    "site": "0.1857 (vs compare-ci 0.1952, lsbs3 0.1956)",
+    "pc": "0.4566 (vs compare-ci 0.4632, lsbs3 0.4640)",
+    "kind_cls": "0.3214 (vs compare-ci 0.3358, lsbs3 0.3365)",
+    "pc_cls": "0.5307 (vs compare-ci 0.5363, lsbs3 0.5372)",
+    "cyc_mape": "0.0694 (vs compare-ci 0.0861)",
+    "loop_dispatch_stall_mean_signed": "+0.00397 (vs compare-ci -0.01371)",
+    "loop_wait_mean_signed": "+0.00032 (vs compare-ci -0.00686)",
+    "fa3_family_attr": "0.1838 (vs compare-ci 0.2188)"
+   },
+   "full_500_b300_compare_wd": "500/500 bit-for-bit identical to compare-ci/bw (attr=0.20745, site=0.20979, pc=0.49237, pc_cls=0.55935)"
+  }
+ }
+}

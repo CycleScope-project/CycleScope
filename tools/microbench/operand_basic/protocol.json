@@ -1,0 +1,43 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "operand_basic",
+ "version": 1,
+ "frozen_before_gpu": true,
+ "date": "2026-11-24",
+ "kind": "survey: which property of an instruction's register sources costs the SMSP a second cycle, and how instructions queue behind it; nothing is installed by this protocol",
+ "mechanisms": [
+  "register_file.operand_read",
+  "instruction.service (IMAD.WIDE)"
+ ],
+ "devices": [
+  "h100",
+  "b300"
+ ],
+ "why": "Full GPU wp1, H100: dispatch_stall 2.5 points on hardware against 0.25 in the replay, spread over FFMA 0.37, FMUL 0.23, FMNMX 0.21, FADD 0.18, MUFU 0.17, HGMMA 0.13, IMAD 0.12 (the instruction that is held). sched_basic's a.ffma3.n16 (FFMA Rd, R3, R40, R20, stall 1, one warp): the first six issue a cycle apart, from the seventh on 1.9 each with dispatch_stall on them and on the two NOPs behind; with reuse bits none. dispatch_contention v3 / v4 (CUDA, timing only) measured 1.5 cycles for a stream of three-read FFMAs whose registers differ from lane to lane (ilp8n) and installed `two reads per cycle, pipelined`. a.imadwide.n8 shows the same picture with another class: intervals 2, 2, then 4, the two NOPs behind held (dispatch_stall 1.9 and 2.1, the second NOP 8 cycles).",
+ "candidates (per three-source instruction of a long stall-1 run, one warp)": {
+  "B4 (installed)": "two reads per cycle, pipelined across instructions: 1.5 for every triple; lanes 1.5.",
+  "B3 (count)": "three register reads without reuse take two cycles whatever the registers: 2.0 for every triple and for the lanes form (contradicts ilp8n).",
+  "B1 (banks, N = 2 / 4 / 8)": "a cycle serves one read per bank, bank = register number mod N; an instruction takes as many cycles as its fullest bank holds sources. Predictions (N = 2 / 4 / 8): (3,40,20) 2 / 2 / 1; (3,41,22) 2 / 1 / 1; (3,40,21) 2 / 1 / 1; (3,35,19) 3 / 3 / 3; (3,7,11) 3 / 3 / 2; (3,4,5) 2 / 1 / 1; (36,37,38) 2 / 1 / 1; (32,36,40) 3 / 3 / 2; two sources (40,20) 2 / 2 / 1, (41,22) 1 / 1 / 1, (35,19) 2 / 2 / 2.",
+  "B2 (repeat)": "a register read by the instruction in front and read again without the reuse bit costs the extra cycle: every fixed triple 2.0, the alternating cell and the lanes form 1.0-1.5."
+ },
+ "cells": {
+  "frame": "a (sync_basic/probe/a.loop.ptx), run of 16 producers at stall 1 behind the frame compare, the rest stall-4 NOPs; one warp per SM unless marked; generator gen_sched.py; source registers are read only (their values do not matter), destinations from the dead pool as for a.ffma3.",
+  "triples": "a.ffmas.<a>_<b>_<c>.n16 = FFMA Rd, Ra, Rb, Rc for (3,41,22), (3,40,21), (3,35,19), (3,7,11), (3,4,5), (36,37,38), (32,36,40); a.ffma3.n16 = (3,40,20) exists.",
+  "lanes": "a.ffmalane.n16: FFMA R(10+k), R(10+k), R(18+2k), R(19+2k), k = i mod 8 (the ilp8n form).",
+  "alternating": "a.ffmaalt.n16: even producers (3,40,20), odd producers (5,41,22).",
+  "two sources": "a.fadds.<a>_<b>.n16 = FADD Rd, Ra, Rb for (40,20), (41,22), (35,19).",
+  "another class": "a.imad3.n16 = IMAD Rd, R3, R40, R20.",
+  "run length": "a.ffma3.n4, a.ffma3.n8 (queue fill: under `three waiting, two cycles each` a run of 4 has no dispatch_stall and a run of 8 has it on the last two).",
+  "IMAD.WIDE": "a.imadwide.n1, .n2, .n4 (with .n8: cycles of the run 4n, 4n - 1 or 4n - 3).",
+  "eight warps per SMSP": "a.ffmas.3_41_22.n16.w32, a.ffmalane.n16.w32."
+ },
+ "readings": "per execution of the pc, both passes (sched_basic/brief.py): cycles per producer from the loop total against m.nop; the interval of every producer; dispatch_stall and math_pipe_throttle per pc including the two pcs behind the run; the replay with build 70337457 beside it.",
+ "verdict": "A candidate is rejected by one triple whose cycles per producer differ from its prediction by more than 0.25 on both passes. If none of B1-B4 survives, the table is the result.",
+ "not_allowed": "No install from this protocol; no reading of the full GPU to pick a candidate.",
+ "addenda": [
+  {
+   "when": "2026-11-24, readings (clone stall-attribution-67 at a7adb9f0, jobs mechver-opnd1-{h100,b300}; roots $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/operand_basic/{h100,b300}; 20 of 20 cells on both devices: gate, direct value check, capture, two passes, replay with build-70337457). Nothing installed",
+   "text": "Realisation: all cells; destinations skip a cell's own sources; a.ffmalane reads the frame's R20 (read only). Cycles per producer from the loop total against m.nop, pass a / pass b, H100 then B300 (replay with the installed rule: 1.39 for every three-source cell, 1.06 / 1.00 for every two-source cell). FFMA (3,40,20) 1.95 / 1.92, 2.09 / 1.95; (3,41,22) 2.02 / 1.96, 1.95 / 2.15; (3,40,21) 1.98 / 1.97, 1.92 / 1.99; (3,4,5) 1.95 / 1.96, 1.94 / 2.04; (36,37,38) 2.06 / 1.95, 1.91 / 1.97; (3,35,19) 2.93 / 2.90, 2.97 / 2.91; (3,7,11) 2.92 / 2.87, 2.88 / 2.90; (32,36,40) 3.01 / 2.94, 2.90 / 3.00; lanes 1.58 / 1.47, 1.43 / 1.58; alternating 1.50 / 1.42, 1.47 / 1.55. FADD (40,20) 2.00 / 1.91, 1.92 / 2.00; (41,22) 1.06 / 1.01, 1.01 / 1.16; (35,19) 1.96 / 1.97, 1.96 / 1.94. IMAD (3,40,20) 1.99 / 2.01, 1.94 / 1.95 (its unit's interval; no dispatch_stall). dispatch_stall per iteration (per-pc samples, both devices equal): 12.0 for every 2-cycle cell, 24-25 for the 3-cycle cells, 5.0 for lanes and alternating, 0 for FADD (41,22), IMAD and the reuse cell. VERDICT. B4 (two reads per cycle, pipelined: 1.5 everywhere) rejected by every fixed triple. B3 (count) rejected by (3,35,19), (3,7,11), (32,36,40) at 3 and by the two-source cells at 2. B2 (repeat) rejected by FADD (41,22) at 1.0 against FADD (40,20) at 2.0. B1 with N = 4 and N = 8 rejected by (3,41,22), (3,40,21), (3,4,5), (36,37,38) at 2. B1 with N = 2 holds on all eleven fixed cells of both devices: a cycle serves one register read per bank, the bank is the register number's parity, an instruction's reads take as many cycles as its fuller bank has sources. (Bit 1 of the register number fits the eleven fixed cells too -- an oversight of the cell list -- and is rejected by the alternating cell: both of its triples would load one bank twice, 2.0, against 1.5 measured.) Lanes and alternating at 1.5: the two banks are served independently and in instruction order, so an instruction with two even sources and one with two odd sources overlap (three cycles per pair) -- the pipelining dispatch_contention v4 saw, now with its cause. QUEUE. In every cell the first six producers issue a cycle apart whatever a producer costs (2 or 3 cycles), the seventh comes when the first is through (5 + cost after the run's start), from there one per cost; a.ffma3.n4 has no held producer and a.ffma3.n8 two: six instructions fit between issue and the end of the register reads, and an instruction's reads start five cycles after its issue at the earliest. The held instruction is booked dispatch_stall, a NOP included (the first NOP behind the run is held 1-2 cycles). BEHIND THE RUN (not explained): the second NOP behind the run (the first one's stall is 4) issues late by about the backlog: interval 7.2-8.6 after a 2-cycle run of 16, 11.6 after a 3-cycle run, 6.1 after lanes, 6.8-7.2 after the run of 4, 8.3 after the run of 8 (4 without a backlog); only 1-2 of those cycles are dispatch_stall. It is as if the first NOP's stall count ran from the time it is second in line and not from its issue; stall-1 producers do not show it. Cells with other stall counts behind the run are needed before this is written as a rule. IMAD.WIDE: issue intervals 2, 2, then 4 each (math_pipe_throttle 1, 1, 3), the first NOP behind a run of 4 or 8 held 2 cycles (dispatch_stall), the second NOP 8 cycles (4 extra, 2 of them dispatch_stall); runs of 1 and 2: first NOP not held, second NOP 5.6-6.5 and 7.7-7.9. Total 4 per IMAD.WIDE. Its sources are R3 and the pair R10 / R11 (two odd, one even: 2 cycles of reads), so the reads are not the cost; it behaves as two entries of the same six-entry queue with a 4-cycle service (three IMAD.WIDE fill it). Not installed here."
+  }
+ ]
+}

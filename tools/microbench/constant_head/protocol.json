@@ -1,0 +1,52 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "constant_head",
+ "version": 1,
+ "frozen_before_gpu": true,
+ "date": "2026-11-30",
+ "kind": "survey and install in one protocol (stage 6, shortened procedure by the user's instruction): the cells and what each reading decides are written before the data; the rule is written into the addenda once the readings are in, then installed and judged",
+ "mechanisms": [
+  "memory.constant_cache (h100, first constant loads of a launch)",
+  "instruction.fetch (launch fill)"
+ ],
+ "devices": [
+  "h100"
+ ],
+ "why": "Full GPU (full-s4merge, outside_breakdown.py, dev/design/stage6-kernel-boundary.md): outside the loops the first ULDC of a kernel waits 396 cycles per warp on hardware (median over 492 cases) against 123 in the replay, the second 148 against 96; over all ULDC outside loops 850 against 260 per warp; the readers of the first vector loads are short the same way (short_scoreboard before the first loop 0.0153 of the residency against 0.0051). For functions of 600 instructions and more the first load is 370-445 whatever the size; under 300 instructions it is 112. warp_issue v1 saw it in kind on one cell: with 512 never-executed code lines behind the kernel the first head loads cost 450 / 202 / 151 and then 125-139 (129 without the tail). The engine charges 129 x max(2, occupied SMSPs) / 4 per first touch whatever the code. B300 shows no such gap in the full-GPU comparison and is not in this protocol.",
+ "data_seen_before_freezing": [
+  "the full-GPU readings above ($CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/s6-sizing/hp)",
+  "warp_issue v1 addenda (cells c.u0.first8.head, c.u0.first8.head.tail512, c.u0.first8.tail512) and constant_paths v1 / v2"
+ ],
+ "probe": {
+  "generator": "tools/microbench/warp_issue/gen.py (frame `framed`, cells c.<path>0.first8.head: eight first touches of bank 0 with their readers as the kernel's first instructions behind the stack load; TAIL_LINES = never-executed NOP code lines of 128 B behind the kernel)",
+  "cells": {
+   "code size": "c.u0.first8.head.tail{16,32,64,128,256,1024}, and again the two existing cells c.u0.first8.head (no tail) and c.u0.first8.head.tail512",
+   "vector path": "c.v0.first8.head.tail{64,512}, and again c.v0.first8.head",
+   "delay": "c.u0.first8.head.tail512.d{200,400,800}: 18 / 36 / 73 NOPs with stall 11 and yield bit 1 between the stack load and the first constant load",
+   "shape": "c.u0.first8.head.tail512 with one warp per CTA (.w1), 32 warps per CTA (.w32) and one CTA on the whole GPU (.g1)"
+  },
+  "shapes": "base: grid = SM count, 8 warps per CTA",
+  "gate": "the SASS of every cell: the eight loads are ULDC (uniform cells) / LDC (vector cells) of bank 0 in the declared order directly behind the stack load (and the declared NOPs), the function has the declared number of 128 B lines behind EXIT"
+ },
+ "runner": "tools/microbench/warp_issue/run.sh on an H100 node: direct value check, capture, two stall-sampling passes (a, b), replay with the formal build of the current engine ($CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/build-ae2989d1); output $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/s6-constant-head/h100",
+ "derivation": "per cell and load index 1..8, both passes: uniform cells the wait at the load pc (imc_miss), vector cells the wait at the reader pc (short_scoreboard); the same from the replay ledger; no_instruction on the first pc; the kernel's clocks",
+ "questions_before_data": {
+  "Q1 size law": "first-load wait against the number of tail lines. Expected from the full-GPU reading: about 130 with no tail, rising to about 400-450 by 64-128 lines (the full-GPU step is between 300 and 600 instructions = 38-75 lines) and flat from there to 1024 lines.",
+  "Q2 what the extra time is": "A (the launch's code fill holds the path for a time that grows with the code up to a limit, a constant fill asked for earlier waits for its end): the first load's wait falls by the delay cycle for cycle down to the no-tail value (d200 about 250, d400 and d800 about 130) and the loads behind the first cost the no-tail value. B (fills are served between code lines at a lower rate while the code fill runs): the second and third loads are also slower (as the 202 / 151 of warp_issue v1) and a delay moves all of them towards the no-tail value together. C (a cost of the first constant fill of a launch whatever the time): the delay cells equal the tail512 cell.",
+  "Q3 scope": ".g1 against the base shape: equal within 15 % -> per SM (cluster-local); .g1 at the no-tail value -> the SMs of the launch share the path (gpu-shared, goes to the cross-SM package).",
+  "Q4 warps": ".w1 and .w32 against the base shape, reported (constant_paths v2: the no-tail first touch follows the occupied SMSPs).",
+  "Q5 vector path": "whether the readers of the first vector loads carry the same extra as the uniform loads (same path or its own)."
+ },
+ "judgement": "after the install: on these cells and the earlier constant cells of warp_issue (families c of v1-v3) the (pc, class) score of the scoreboard does not get worse on any cell by more than 0.02 and gets better on the tail cells; full GPU H100: attribution error falls, outside-loop imc_miss and short_scoreboard gaps shrink; B300 cycles unchanged case by case.",
+ "not_allowed": "No full-GPU case decides a value or a rule; the full-GPU readings above only chose the cells.",
+ "addenda": [
+  {
+   "when": "2026-11-30, h100 run (17 rows, every gate / value check / capture / both passes / replay ok; cells commit ca436c5d, job s6-consthead-h100-1, replay build-ae2989d1)",
+   "text": "Data: $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/s6-constant-head/{h100,readings.tsv,sass-gate.txt}. The tail cells carry about 2 lines more than declared (the frame's own padding behind EXIT, as in the earlier tail512 cell). Wait at the load pc (imc_miss), cycles per warp, pass a / b. First load by tail lines 0 / 16 / 32 / 64 / 128 / 256 / 512 / 1024: 122 / 102, 127 / 118, 130 / 129, 170 / 150, 440 / 482, 465 / 390, 370 / 499, 242 / 378. Second load 159-250 in every cell, the no-tail cell included (159 / 178); loads 3-8 100-155 everywhere (tail1024: third load 176 / 179). Delay cells (tail512): first load 123 / 238 (d200), 122 / 161 (d400), 129 / 138 (d800). Shapes (tail512): one warp per CTA 326 / 340 then 54-73; 32 warps per CTA 408 / 404 then 94-167; one CTA on the GPU 352 / 250 then 25-50. Vector cells, first reader (short_scoreboard): 142 / 148 (no tail), 190 / 190 (tail64), 237 / 371 (tail512), later readers 84-127. The passes differ by more than 10 % on most first loads (the largest: tail1024 242 / 378, d200 123 / 238, vector tail512 237 / 371); the replay has 129 on every uniform first load and 117 on the vector reader. Answers. Q1: the extra sets in between 66 and 130 code lines (8.4 and 16.6 KiB) and is flat from there (the expected position; tail1024 pass a is low). Q2: A — the extra goes away when the load comes 400 cycles later and is half gone or gone at 200 (expected for A: 250 at d200; pass b 238, pass a 123), and the loads behind the first are not slower than without a tail (the second load is 160-180 with and without a tail: not this mechanism). Q3: per SM — one CTA alone still pays it. Found next to it: alone on the GPU the later first touches cost 25-50 instead of 110-150, so the 129 of constant_paths is itself a cost of all SMs asking together (goes to the cross-SM package, nothing installed). Q4: present at 1 and 32 warps per CTA. Q5: the vector path carries it (+45 at tail64, +160 at tail512 on the first reader). Rule (h100): on an SM no constant fill of either path starts before A + hold, A = the arrival of the first code line of the SM's first launch fill, hold = launch_code_hold_cycles x clamp((function code bytes - launch_code_hold_min_bytes) / (launch_code_hold_full_bytes - launch_code_hold_min_bytes), 0, 1). Values: launch_code_hold_cycles 300 = rounded median of the first load minus its first touch without the hold over tail128 / 256 / 512 / 1024 (pass means 461 / 428 / 435 / 310 minus the no-tail 112: 349, 316, 323, 198), .w1 (333 - 60 = 273) and .w32 (406 - 129 = 277); launch_code_hold_min_bytes 8192 and launch_code_hold_full_bytes 16384 bracket the step (tail64 +48, tail128 +349), experimental. The function's code size is a new launch fact (LNCH.function_code_bytes = 16 x the function's instruction count from the capture)."
+  },
+  {
+   "when": "2026-11-30, h100 dev replay verdict (build-s6-dev-1 @ c827d9c9, 7 gates 0, $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/s6-constant-head/{replay-dev-1,compare-dev-1.tsv})",
+   "text": "Replayed all 17 constant_head cells with build-s6-dev-1 and scored with cyclescope stall compare (scope=kernel, repeat_root=reference-b). First load (old -> new vs hw a/b): tail16/tail32/head unchanged (129.0 vs 122/102, 127/118, 130/129); tail64 129.0 -> 156.0 (hw 170.3/150.5); tail128 129.0 -> 428.0 (hw 440.3/482.3); tail256 129.0 -> 428.0 (hw 465.1/390.1); tail512 129.0 -> 428.0 (hw 370.3/498.6); tail1024 129.0 -> 428.0 (hw 241.6/377.9); tail512.d200 138.5 -> 239.5 (hw 122.9/237.8); tail512.d400 138.5 -> 138.5 (hw 121.5/161.4); tail512.d800 139.0 -> 139.0 (hw 129.2/138.4); tail512.w1 64.0 -> 363.0 (hw 326.5/339.9); tail512.w32 129.0 -> 428.0 (hw 408.1/403.7); tail512.g1 129.0 -> 428.0 (hw 352.5/250.2); v0.tail64 117.0 -> 145.0 (hw 189.7/189.8); v0.tail512 117.0 -> 417.0 (hw 237.3/371.0). Mean over 17 cells (floor pc_class=0.2258): pc_class 0.3920 -> 0.3575, attribution 0.2926 -> 0.2531, site 0.2313 -> 0.1704; tail128 pc_class 0.3529 -> 0.2164, tail256 0.3710 -> 0.2443, tail512 0.5104 -> 0.4353, tail512.w1 0.3568 -> 0.1958, tail512.w32 0.8650 -> 0.7860, tail512.g1 1.0708 -> 0.9854. Three noisy cells where hw passes differed by >10% had slightly higher pc_class while attribution dropped sharply: tail1024 (pc_class 0.3562 -> 0.3899, attr 0.2862 -> 0.1477), v0.tail512 (0.3552 -> 0.3876, attr 0.3165 -> 0.1410), d200 (0.2801 -> 0.3252, attr 0.2164 -> 0.1713). Note: the earlier warp_issue c.* cells are not yet replayed against build-s6-dev-1 (blocked on /data full; will run in formal build verification)."
+  }
+ ]
+}

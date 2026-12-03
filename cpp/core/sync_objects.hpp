@@ -31,6 +31,12 @@ class MbarrierTable {
     // resume at this cycle, not at release_cycle (trywait_wake
     // protocol, full-gpu-chain-report §28)
     std::uint64_t suspended_release_cycle = 0;
+    // set at the last phase completion: the completing instruction's
+    // operation class began with SYNCS (arrive / expect_tx rows), so
+    // the phase's visible date is its completion date with no
+    // release / suspended_wake leaf (sync_basic v5 G1 iv); false =
+    // completed by a transfer / event / non-SYNCS op
+    bool completed_by_syncs = false;
     // evidence accumulated during the phase that last completed
     std::unordered_set<std::uint32_t> phase_warps;
     std::uint64_t phase_expect_bytes = 0;
@@ -100,6 +106,7 @@ class CtaBarrierTable {
     std::uint32_t participant_warps = 0;
     // last arriving instance (for the kind-17 TIME row on release)
     std::uint64_t last_arrive_instance = kNone64;
+    double service_start = 0.0;
   };
 
   // warps_per_cta[i] = warp count of CTA i
@@ -107,7 +114,8 @@ class CtaBarrierTable {
 
   ArriveResult arrive(std::uint32_t cta, std::uint32_t barrier,
                       std::uint32_t warp, std::uint64_t expected_field,
-                      std::uint64_t instance, std::uint64_t cycle);
+                      std::uint64_t instance, std::uint64_t cycle,
+                      double service_interval = 0.0);
   bool wait_ready(std::uint32_t cta, std::uint32_t barrier,
                   std::uint64_t generation, std::uint64_t cycle) const;
   void set_release(std::uint32_t cta, std::uint32_t barrier,
@@ -123,6 +131,7 @@ class CtaBarrierTable {
     std::uint64_t arrived = 0;
     std::unordered_set<std::uint32_t> warps;
     std::uint64_t last_arrive_instance = kNone64;
+    double last_service_start = 0.0;
   };
   struct Barrier {
     std::uint64_t expected_field = 0;
@@ -140,6 +149,8 @@ class CtaBarrierTable {
   std::vector<std::vector<std::uint64_t>> cta_keys_;
   std::vector<std::uint32_t> warps_per_cta_;
   std::vector<std::unordered_set<std::uint32_t>> exited_;
+  // per-CTA arrival serialization frontier (cycles) for BAR.SYNC release
+  std::vector<double> server_free_;
 };
 
 class ClusterBarrierTable {

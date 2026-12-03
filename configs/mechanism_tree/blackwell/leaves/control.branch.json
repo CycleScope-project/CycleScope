@@ -1,27 +1,321 @@
 {
- "control.branch.root": {
+ "control.branch.root/predicated_on=0": {
   "fields": {
    "control_envelope": {
-    "model": {
-     "kind": "discrete",
-     "axes": [
-      "branch_taken"
-     ],
-     "points": [
-      [
-       0,
-       0.0
-      ],
-      [
-       1,
-       5.784974424552429
-      ]
-     ]
-    },
-    "sources": [
-     "control_branch.structural.not_taken_fallthrough",
-     "control_branch.b300.r2"
-    ]
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_branch.structural.predicated_off"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_branch.structural.predicated_off"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_branch.structural.predicated_off"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_branch.structural.predicated_off"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=BRA/branch_taken=0/branch_divergent=0": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_branch.structural.not_taken_fallthrough", "branch_basic.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_branch.structural.not_taken_fallthrough"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_branch.structural.not_taken_fallthrough"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_branch.structural.not_taken_fallthrough"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=BRA/branch_taken=0/branch_divergent=1": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 7},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 2},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=BRA/branch_taken=1": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 10.33},
+    "sources": ["branch_basic.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["placement.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 3},
+    "sources": ["placement.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=BREAK/branch_taken=0": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 13},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 8},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=BREAK/branch_taken=1": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 16},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 6},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 3},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=BRX": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 38.33},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 28},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 3},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=BRXU": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 10.33},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 3},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=BSYNC/branch_taken=0": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 13},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 8},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=BSYNC/branch_taken=1": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 16},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 6},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 3},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=CALL/control_register_target=0": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 10.33},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 3},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=CALL/control_register_target=1": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 38.33},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 28},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 3},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=RET": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 38.33},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 28},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 3},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=WARPSYNC/control_register_target=0/branch_taken=0": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=WARPSYNC/control_register_target=0/branch_taken=1": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 63},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 8},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 44},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 6},
+    "sources": ["control_indirect.b300.v1"]
+   }
+  }
+ },
+ "control.branch.root/predicated_on=1/operation_class=WARPSYNC/control_register_target=1": {
+  "fields": {
+   "control_envelope": {
+    "model": {"kind": "constant", "value": 35},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_hold_cycles": {
+    "model": {"kind": "constant", "value": 4},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "fallthrough_resolve_cycles": {
+    "model": {"kind": "constant", "value": 30},
+    "sources": ["control_indirect.b300.v1"]
+   },
+   "resolve_cycles": {
+    "model": {"kind": "constant", "value": 0},
+    "sources": ["control_indirect.b300.v1"]
    }
   }
  }

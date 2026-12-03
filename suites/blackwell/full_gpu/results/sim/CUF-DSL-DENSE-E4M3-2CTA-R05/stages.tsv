@@ -1,9 +1,9 @@
-split	0.7	17712	0	1.1
-convert-shard0	1.9	322892	0	2.9
-convert-shard1	1.9	322892	0	4.8
-segments-shard0	2.8	322892	0	7.6
-segments-shard1	2.8	322892	0	10.4
-convert	1.9	322892	0
-segments	2.8	322892	0
-build	0.4	322892	0	10.7
-sim	2.7	322892	0	13.4
+split	10.8	17560	0	1.0
+convert-shard1	3.2	321164	0	2.9
+convert-shard0	3.3	322532	0	5.1
+segments-shard1	6.1	322532	0	8.7
+segments-shard0	6.3	322532	0	12.5
+convert	3.3	322532	0
+segments	6.3	322532	0
+build	0.6	322532	0	12.8
+sim	2.9	337120	0	15.7

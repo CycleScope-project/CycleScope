@@ -1,0 +1,56 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "wgmma_basic",
+ "version": 2,
+ "frozen_before_gpu": true,
+ "date": "2026-11-26",
+ "devices": [
+  "h100"
+ ],
+ "kind": "follow-up survey (10 cells, H100 sm_90a): determine the exact per-SM WGMMA MIO command-queue drain rate r(shape, dtype, source_mode) and onset across n32/n64/n128/n192/n256, HGMMA ss/rs, QGMMA ss, and verify pending_commit_groups_limit=7 + completion-end release on n64. Nothing is installed by this protocol.",
+ "mechanisms": [
+  "hopper.wgmma (per-SM WGMMA issue-side MIO queue & commit-group admission)"
+ ],
+ "why": "wgmma_basic v1 established that (1) a per-SM 6-entry WGMMA issue queue throttles ops 7+ as mio_throttle even inside a single commit group, with steady-state issue interval 19.0 cycles (mio=15.0) for BF16 m64n128k16 ss (beat 64), 10.8 cycles (mio=7.0) for BF16 m64n64k16 ss (beat 32), and 17.4 cycles (mio=13.5) for BF16 m64n128k16 rs; and (2) per-op commit hits a second limit at 7 pending closed commit groups, releasing on op completion (op 8 waits 81.2 cycles, ops 9-12 wait 64.0 cycles, DEPBAR=447.8). Two n values (64, 128) are insufficient to separate candidate drain-rate formulas across N, beat, source_mode (ss vs rs), and datatype (HGMMA vs QGMMA).",
+ "data_seen_before_freezing": [
+  "All 32 cells of wgmma_basic v1 (protocol.json addendum 1, root stall-attribution/wgmma_basic-r2/h100).",
+  "No GPU run of any of the 10 new cells listed below."
+ ],
+ "questions_and_candidates": {
+  "Q1 (MIO queue drain interval r(op) for ops 8..G in 1 commit group)": {
+   "candidates": {
+    "D1 (beat/4 + 3 = linear in tensor pipe beat)": "Drain interval r = beat / 4 + 3 (matches n64: 32/4+3=11, n128: 64/4+3=19). Predicts n32 (beat 24) -> 9 cyc (mio 5); n192 (beat 96) -> 27 cyc (mio 23); n256 (beat 128) -> 35 cyc (mio 31); qgmma n64 (beat 32) -> 11 cyc; qgmma n128 (beat 64) -> 19 cyc; rs n64 (beat 32) -> 11 cyc.",
+    "D2 (N/8 + 3 = linear in tensor_n)": "Drain interval r = tensor_n / 8 + 3 (matches n64=11, n128=19). Predicts n32 -> 7 cyc (mio 3, differs from D1's 9 because n32 beat=24 > N/2=16!); n192 -> 27; n256 -> 35.",
+    "D3 (SMEM operand bytes / rate)": "Drain interval proportional to SMEM bytes read per op: ss reads A (64*K*elem) + B (N*K*elem), rs reads B only (N*K*elem). Predicts rs has strictly smaller r than ss on both n64 and n128 (already hinted by w.rs.g8 mio=13.5 vs w.ss.g8 mio=15.0); QGMMA (K=32, 1 B/elem) has the SAME bytes as HGMMA BF16 (K=16, 2 B/elem) -> same r."
+   },
+   "rejecting_cells": "w.ss.n32.g10 (separates D1 beat=24 vs D2 N=32 vs D3 A+B bytes), w.ss.n64.g10, w.ss.n192.g10, w.ss.n256.g10, w.rs.n64.g10, w.rs.n128.g10, w.qgmma.n64.g10, w.qgmma.n128.g10."
+  },
+  "Q2 (commit-group limit=7 + completion-end release on n64)": {
+   "prediction": "w.ss.perop.n64.g10 (beat 32, completion ~45 -> op 1 completes at ~77): ops 1-7 issue without misc (op 7 mio ~1), op 8 blocks until op 1 completes (~77 - 25 = 52 cyc total, misc + mio), ops 9-10 block 32 cyc each, DEPBAR = 7*32 + 45? (~224 + completion ~269, wait: 7*32 = 224 cycles after op 10 issues at ~141, total loop ~365 -> DEPBAR = 224!).",
+   "rejecting_cell": "w.ss.perop.n64.g10."
+  },
+  "Q3 (two-warpgroup cublas-like pattern: 2 groups of 4 ops per iteration)": {
+   "question": "In w.ss.wg2.g4x2 (2 wg, each issues [4x HGMMA.64x128x16 + DEPBAR 0] twice per iteration, matching cublas_bf16_bigK_00's 4+4 loop), measure per-HGMMA mio_throttle and DEPBAR barrier.",
+   "cell": "w.ss.wg2.g4x2."
+  }
+ },
+ "cells": [
+  "w.ss.n32.g10 (1 wg, 10x m64n32k16 bf16 ss, 1 commit_group, wait 0)",
+  "w.ss.n64.g10 (1 wg, 10x m64n64k16 bf16 ss, 1 commit_group, wait 0)",
+  "w.ss.n192.g10 (1 wg, 10x m64n192k16 bf16 ss, 1 commit_group, wait 0; ND=96 f32 regs)",
+  "w.ss.n256.g10 (1 wg, 10x m64n256k16 bf16 ss, 1 commit_group, wait 0; ND=128 f32 regs)",
+  "w.rs.n64.g10 (1 wg, 10x m64n64k16 bf16 rs, 1 commit_group, wait 0)",
+  "w.rs.n128.g10 (1 wg, 10x m64n128k16 bf16 rs, 1 commit_group, wait 0)",
+  "w.qgmma.n64.g10 (1 wg, 10x m64n64k32 e4m3 ss, 1 commit_group, wait 0)",
+  "w.qgmma.n128.g10 (1 wg, 10x m64n128k32 e4m3 ss, 1 commit_group, wait 0)",
+  "w.ss.perop.n64.g10 (1 wg, 10x [m64n64k16 bf16 ss + commit_group], wait 0)",
+  "w.ss.wg2.g4x2 (2 wg = 8 warps, each wg: [4x m64n128k16 bf16 ss + commit + wait 0] x 2)"
+ ],
+ "not_allowed": "No install from this protocol. No change of predictions after GPU data are read.",
+ "addenda": [
+  {
+   "when": "2026-11-26, readings of all 10 H100 v2 cells (commit 33e2efa3, clone <repo>, job s4-hp-wgmma-v2-h100, s4-hp-wgmma-v2-h100_RC=0, wgmma_basic_RC=2; root stall-attribution/wgmma_basic-v2/h100: 10/10 capture, 10/10 reference-a/b, 10/10 replay with build-4a9f3f33; 8/10 direct value check ok=0 wrong, 2/10 QGMMA cells chk=16384 on every thread vs expected 20480 due to Hopper FP8 tensor-core accumulator precision: ulp(2^14)=64 rounds +32 back to 16384 after 512 ops). Nothing installed.",
+   "text": "Q1 (MIO queue drain interval r(op) for ops 8..10): CANDIDATE D1 (r = beat / 4 + 3, mio = beat / 4 - 1) HOLDS ACROSS ALL 8 SCALING CELLS TO 0.1 CYCLES; D2 AND D3 ARE REFUTED. Exact measured values (pass a/b mean, cycles/iter): (1) w.ss.n32.g10 (beat 24): op 7 mio=1.0, ops 8-10 8.7/9.5/8.9 cyc (mio 4.8/5.1/5.0 vs D1 5.0; rejects D2=3.0). (2) w.ss.n64.g10 (beat 32): op 7 mio=0.9, ops 8-10 11.0/10.7/11.4 cyc (mio 6.8/6.9/7.4 vs D1 7.0). (3) w.ss.n192.g10 (beat 96): op 7 mio=1.1, ops 8-10 36.8/25.2/19.9 cyc (mio sum 68.9 vs 3 x D1 23.0 = 69.0). (4) w.ss.n256.g10 (beat 128): op 7 mio=0.9, ops 8-10 35.3/34.8/35.1 cyc (mio 31.1/31.0/31.1 vs D1 31.0). (5) w.rs.n64.g10 (beat 32, rs): op 7 mio=0.0, op 8 mio=5.5, ops 9-10 mio=7.0/7.0 (11.2/11.6 cyc -> same steady-state r = beat/4 + 3 as ss, rejecting D3; earlier first-op release 22.5 vs ss 25.0). (6) w.rs.n128.g10 (beat 64, rs): op 7 mio=0.0, op 8 mio=13.5, ops 9-10 mio=15.3/14.7 (19.3/19.9 cyc -> first release 22.5 + 19 - 28 = 13.5, steady-state 15.0!). (7) w.qgmma.n64.g10 (beat 32, e4m3 ss): op 7 mio=1.0, ops 8-10 mio=6.8/7.3/7.0 (10.7/11.3/11.1 cyc -> identical to HGMMA BF16 n64). (8) w.qgmma.n128.g10 (beat 64, e4m3 ss): op 7 mio=1.0, ops 8-10 mio=15.1/14.9/15.0 (19.1/19.2/19.2 cyc -> identical to HGMMA BF16 n128). Exact per-SM 6-entry FIFO law: t_rel(k) = max(t_launch(k) + first_rel, t_rel(k-1) + beat/4 + 3) with first_rel = 25.0 (ss) / 22.5 (rs), depth = 6. Q2 (w.ss.perop.n64.g10): PREDICTION CONFIRMED. Op 7 mio=1.0, misc=0.0; op 8 48.9 cyc (misc 37.6 + mio 6.9 + wait 3.3 + sel 1.0); ops 9-10 30.9/33.3 cyc (~32 = beat); DEPBAR = 224.0 cyc (barrier 223.0 = 7 x 32 exact to 0.0 cyc!). Q3 (w.ss.wg2.g4x2, 2 wg x [4 ops + DEPBAR] x 2): op 4 of each group has mio=5.5 / 4.9 (total mio=11.5), DEPBAR 474.5 / 478.7 vs sim 479.2 / 487.5; confirms per-SM 6-entry queue triggers on the 4th op of each warpgroup when 2 warpgroups overlap."
+  }
+ ]
+}

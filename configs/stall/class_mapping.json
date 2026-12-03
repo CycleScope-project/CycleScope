@@ -1,0 +1,376 @@
+{
+ "schema_version": "cyclescope.stall-class-mapping.v1",
+ "note": "Engine stall-ledger reasons -> ncu warp-stall classes. Ordered; the first matching rule wins. Every rule is a hypothesis written from the ncu class descriptions until a single-stall kernel of tools/microbench decides it (evidence becomes `calibrated`, source names the protocol). No rule is tuned on a suite case.",
+ "issue_pc_shift": {
+  "instructions": 1,
+  "evidence": "calibrated",
+  "source": "placement v1 rule S (55 taken back-edges per device: selected 1.04 / 1.03 on the fall-through pc of a taken branch, 0.00 on its target: the sample of an issue cycle carries the pc the warp holds next)"
+ },
+ "reason_pc_shift": [
+  {
+   "reason": "^exit_(drain|branch)",
+   "instructions": 1,
+   "evidence": "calibrated",
+   "source": "stage 6 full-GPU reading (site_profile.py exit on full-s4merge): every drain sample of both devices sits on the pc behind an EXIT (0.0098 / 0.0018 of the residency behind EXIT, 0 on EXIT itself), with the branch_resolving of the exit next to it; kernel_boundary v1 measured the amounts"
+  }
+ ],
+ "excluded": [
+  "^dispatch$"
+ ],
+ "rules": [
+  {
+   "reason": "^issued$",
+   "class": "selected",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^fetch",
+   "class": "no_instruction",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^exit_branch",
+   "class": "branch_resolving",
+   "evidence": "calibrated",
+   "source": "warp_issue v1 (families a / b, both devices: the counter gives branch_resolving = 8 cycles per warp after EXIT in every cell)"
+  },
+  {
+   "reason": "^exit_drain",
+   "class": "drain",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^(suspended|semantic):sleep",
+   "class": "sleeping",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^gsync",
+   "class": "membar",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^cta_barrier",
+   "class": "barrier",
+   "evidence": "calibrated",
+   "source": "stall_class_mapping.h100.v2 (35 usable rows, barrier 0.81 of the overlap)"
+  },
+  {
+   "reason": "^cluster_barrier",
+   "class": "barrier",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^(semantic|suspended):(cta|cluster)_barrier",
+   "class": "barrier",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^scoreboard_slot",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "stall_class_mapping.h100.v1 (5 usable rows, long_scoreboard 0.85 of the overlap)"
+  },
+  {
+   "reason": "^async_group_wait",
+   "class": "long_scoreboard",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^(semantic|suspended|mbarrier_deferred)",
+   "class": "long_scoreboard",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^arch:warpgroup_wait",
+   "class": "barrier",
+   "evidence": "calibrated",
+   "source": "stall_class_mapping.h100.v2 (17 usable rows, barrier 0.76 of the overlap; the hypothesis was gmma, a class the per-pc samples never report)"
+  },
+  {
+   "reason": "^arch:tmem_wait_store$",
+   "class": "short_scoreboard",
+   "evidence": "calibrated",
+   "source": "tmem_basic_accounting v1 (all 14 G2 STTM/FENCE.VIEW.ASYNC.T cells on B300: hardware reports short_scoreboard and 0 gmma)"
+  },
+  {
+   "reason": "^arch:tcgen05_queue$",
+   "class": "mio_throttle",
+   "evidence": "calibrated",
+   "source": "tmem_basic_accounting v1 (all 11 G3 UTCHMMA/UTCBAR/UTCCP burst/mix/2-warp cells on B300: hardware reports mio_throttle at issue)"
+  },
+  {
+   "reason": "^arch:wgmma_rendezvous$",
+   "class": "gmma",
+   "evidence": "calibrated",
+   "source": "wgmma_basic.v1 (w.skew.ss / w.skew.qgmma: hardware counter gmma = 525.0 vs sim arch:wgmma_rendezvous = 523.1)"
+  },
+  {
+   "reason": "^arch:wgmma_launch_admission$",
+   "class": "misc",
+   "evidence": "calibrated",
+   "source": "wgmma_basic.v1 (w.ss.perop.g8 / g12: commit-group hold is sampled as misc + mio_throttle, gmma = 3.0)"
+  },
+  {
+   "reason": "^arch:wgmma_mio_queue$",
+   "class": "mio_throttle",
+   "evidence": "calibrated",
+   "source": "wgmma_basic.v1 / v2 (per-SM 6-entry WGMMA MIO command queue wait is mio_throttle on HGMMA / QGMMA)"
+  },
+  {
+   "reason": "^arch",
+   "class": "gmma",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^constant_hold",
+   "class": "imc_miss",
+   "evidence": "calibrated",
+   "source": "kernel_start.h100.v2 (24 probe rows twice: the wait on a held uniform constant load is imc_miss)"
+  },
+  {
+   "reason": "^store_buffer",
+   "operation": "^UTMASTG(\\.|$)",
+   "class": "mio_throttle",
+   "evidence": "hypothesis",
+   "source": "stage 5 full-GPU reading (full-s4merge, H100 cuBLAS nvjet kernels): the UTMASTG pcs carry mio_throttle and no lg_throttle on hardware where the replay books store_buffer; no small-kernel reading yet"
+  },
+  {
+   "reason": "^(store_issue_interval|store_buffer)",
+   "class": "lg_throttle",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^memory_queue",
+   "class": "mio_throttle",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^mio_inflight",
+   "class": "mio_throttle",
+   "evidence": "calibrated",
+   "source": "mio_basic v3 M3 (the in-flight group's wait at issue is the hardware's mio_throttle on the producers, K3)"
+  },
+  {
+   "reason": "^issue_slot",
+   "class": "not_selected",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^unit_outbid:",
+   "class": "not_selected",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^unit:issue_frontend",
+   "class": "not_selected",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^unit:(lsu|atomic|async_copy)",
+   "class": "lg_throttle",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^unit:(tma|shfl)",
+   "class": "mio_throttle",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^unit:fence",
+   "class": "long_scoreboard",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^unit:membar",
+   "class": "membar",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^unit:tensor",
+   "class": "gmma",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^warp_queue:lg",
+   "class": "lg_throttle",
+   "evidence": "calibrated",
+   "source": "warp_queue v1 (queue_basic v1 / v2, both devices)"
+  },
+  {
+   "reason": "^warp_queue:mio",
+   "class": "mio_throttle",
+   "evidence": "calibrated",
+   "source": "warp_queue v1 (queue_basic v1 / v2, both devices)"
+  },
+  {
+   "reason": "^unit:xu_smsp",
+   "operation": "^MUFU(\\.|$)",
+   "class": "mio_throttle",
+   "evidence": "calibrated",
+   "source": "mufu_class v1 (plan_pilot v1 and queue_basic v1, both devices: the wait of a MUFU on its unit is mio_throttle on the MUFU's pc, math_pipe_throttle 0; the other instructions of the unit have no probe and keep the generic rule)"
+  },
+  {
+   "reason": "^unit:",
+   "class": "math_pipe_throttle",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^(operand_collector|sm_issue_block)",
+   "class": "dispatch_stall",
+   "evidence": "calibrated",
+   "source": "wgmma_dispatch_v2.h100.v1 (self.ss.fadd_nr, self.ss.fadd_ru, self.rs.fadd_nr, other.w2.ss.fadd_nr, self.ss.ldgsts: collector-5 SMSP read-stage stall during active SM WGMMA books operand_collector -> dispatch_stall on s=1 ready instructions)"
+  },
+  {
+   "reason": "^yield$",
+   "class": "misc",
+   "evidence": "calibrated",
+   "source": "warp_issue v1 / v2 (d.nop.s1.y0 at one and two warps per SMSP and one warp per SM, both devices: the skipped cycle is class misc, 0.99 per NOP)"
+  },
+  {
+   "reason": "^control:branch_fallthrough",
+   "class": "wait",
+   "evidence": "calibrated",
+   "source": "placement v1 rule T (55 taken back-edges per device in sync_basic / branch_basic / mio_basic one-warp cells: wait 4.11 / 4.04 on the fall-through pc of a taken branch)"
+  },
+  {
+   "reason": "^control:branch_refetch",
+   "class": "no_instruction",
+   "evidence": "calibrated",
+   "source": "placement v1 rule T (the same branches: no_instruction 2.00 / 2.04 on the target behind branch_resolving 3.00 / 3.01)"
+  },
+  {
+   "reason": "^control:membar:MEMBAR\\.SC\\.GPU",
+   "class": "membar",
+   "evidence": "calibrated",
+   "source": "placement v1 rule M (s.membar_gl, both devices: membar 535 of 541 cycles on the pc behind MEMBAR.SC.GPU)"
+  },
+  {
+   "reason": "^control:membar:MEMBAR\\.ALL\\.CTA",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "placement v1 rule M (placement_basic v1 fence cells, both devices: beyond the MEMBAR's stall the FENCE's pc carries long_scoreboard, 1.4-7.3 by the stores in front)"
+  },
+  {
+   "reason": "^control:fence:FENCE\\.VIEW\\.ASYNC",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "placement v1 rule M (s.fence_bar, both devices: long_scoreboard 17.8-21.7 on the BAR.SYNC behind the fence)"
+  },
+  {
+   "reason": "^control:membar:MEMBAR\\.SC\\.CTA",
+   "class": "wait",
+   "evidence": "calibrated",
+   "source": "placement v1 rule M (s.membar_cta, both devices: the 11 cycles behind MEMBAR.SC.CTA are class wait, no membar sample)"
+  },
+  {
+   "reason": "^control:(membar|fence)",
+   "class": "membar",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^control:(branch|yield|bsync)",
+   "class": "branch_resolving",
+   "evidence": "calibrated",
+   "source": "branch_basic v1 per-pc tables, both devices: beyond the stall field the hardware samples the time behind a YIELD as branch_resolving (40.9 of 45 cycles), behind a BSYNC as branch_resolving (7.7-8.2 of 8) and behind a taken branch as branch_resolving + no_instruction (2.8 + 1.6-2.0 of 5); the stall-field part stays control_floor -> wait"
+  },
+  {
+   "reason": "^control_floor",
+   "class": "wait",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^barrier:(LDC|LDCU)(?=[.:]|$)",
+   "class": "short_scoreboard",
+   "evidence": "calibrated",
+   "source": "warp_issue v1 (family c, both devices: the wait at the reader of a barrier-writing LDC / LDCU is short_scoreboard, 0.97+ of the samples at the reader)"
+  },
+  {
+   "reason": "^barrier:(LDTM|STTM|FENCE\\.VIEW\\.ASYNC\\.T)(?=[.:]|$)",
+   "class": "short_scoreboard",
+   "evidence": "calibrated",
+   "source": "tmem_basic_accounting v1 (G1/G2 B300 cells: LDTM write-barrier, STTM read-barrier, and FENCE.VIEW.ASYNC.T write-barrier waits are short_scoreboard)"
+  },
+  {
+   "reason": "^barrier:FENCE\\.VIEW\\.ASYNC\\.S(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "placement v1 rule M (s.fence_bar, both devices: FENCE.VIEW.ASYNC.S proxy-fence waits sample long_scoreboard on the following barrier; lsbs2 audit: 243/500 H100 and 409/500 B300 cases)"
+  },
+  {
+   "reason": "^barrier:(LDS|LDSM|ATOMS|LDTM|ULDC|S2R|CS2R|S2UR|R2UR|SHFL|MUFU|UTC\\w*)(?=[.:]|$)",
+   "class": "short_scoreboard",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^barrier:LDG(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "stall_class_mapping.h100.v1 (11 usable rows, long_scoreboard 0.90 of the overlap); same wait, named by its barrier since issue_rules v1"
+  },
+  {
+   "reason": "^barrier:LDL(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "stall_class_mapping.h100.v2 (6 usable rows, long_scoreboard 0.94 of the overlap); same wait, named by its barrier since issue_rules v1"
+  },
+  {
+   "reason": "^barrier:STG(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "rbar_loaded v1 (H100 rb.stg.1sm_w1 / 1sm_w8 / all_w4: VIADD waiting on STG rd=0 samples 80-86% long_scoreboard under SM/L2 store load, STG lg_throttle = 0)"
+  },
+  {
+   "reason": "^barrier:(LDG|LDL|LD|LDGSTS|ATOM\\w*|RED\\w*|TLD\\w*|TEX\\w*|SYNCS|UTMA\\w*|UBLK\\w*)(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^barrier:",
+   "class": "short_scoreboard",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^reg:(ULDC|LDC|LDCU)([.][^:]*)?:miss",
+   "class": "imc_miss",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^reg:(LDS|LDSM|ATOMS|LDTM|ULDC|LDC|LDCU|S2R|CS2R|S2UR|R2UR|SHFL|MUFU|UTC\\w*)(?=[.:]|$)",
+   "class": "short_scoreboard",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^reg:LDG(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "stall_class_mapping.h100.v1 (11 usable rows, long_scoreboard 0.90 of the overlap)"
+  },
+  {
+   "reason": "^reg:LDL(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "stall_class_mapping.h100.v2 (6 usable rows, long_scoreboard 0.94 of the overlap)"
+  },
+  {
+   "reason": "^reg:(LDG|LDL|LD|LDGSTS|ATOM\\w*|RED\\w*|TLD\\w*|TEX\\w*|SYNCS|UTMA\\w*|UBLK\\w*)(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^reg:",
+   "class": "wait",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "^coresident_penalty",
+   "class": "wait",
+   "evidence": "hypothesis"
+  },
+  {
+   "reason": "",
+   "class": "misc",
+   "evidence": "hypothesis"
+  }
+ ]
+}

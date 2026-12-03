@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import importlib
 import json
@@ -22,7 +23,7 @@ from . import tensor_map as _tensor_map
 from . import global_sync_observation as _gsync
 from . import trace_reader
 from .facts_format import StreamingFactsWriter, write_statics_file
-from .sass_decode import MissingFact, opcode_width_bytes
+from .sass_decode import MissingFact, opcode_root, opcode_width_bytes
 
 _ACCESS_ROOTS = {"LDG": "load", "STG": "store", "LD": "load", "ST": "store",
                  "LDS": "load", "STS": "store", "LDL": "load", "STL": "store",
@@ -53,6 +54,32 @@ def _file_sha256(path: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def _trim_post_exit_nop(recs: list, static_of, fn_max_idx: dict[int, int]) -> bool:
+    """Drop an unreachable function-tail NOP emitted directly after a
+    full-warp EXIT (stage 6C)."""
+    if len(recs) < 2:
+        return False
+    last, prev = recs[-1], recs[-2]
+    if last.function_id != prev.function_id:
+        return False
+    if last.idx != fn_max_idx.get(last.function_id):
+        return False
+    if (last.mrefs or last.ops or last.after_ready is not None or last.gsync):
+        return False
+    last_row = static_of(last)
+    prev_row = static_of(prev)
+    if last_row is None or prev_row is None:
+        return False
+    if opcode_root(last_row.opcode_text) != "NOP":
+        return False
+    if opcode_root(prev_row.opcode_text) != "EXIT":
+        return False
+    if prev.exec_mask == 0 or prev.exec_mask != prev.active_mask:
+        return False
+    recs.pop()
+    return True
 
 
 def _source_digest() -> str:
@@ -235,6 +262,8 @@ def convert_capture(case_dir, arch: str, out_dir, *, launch=None,
     def static_of(rec):
         return sindex.get((rec.function_id, rec.idx))
 
+    fn_max_idx = {fid: max(tbl.rows) for fid, tbl in tables.items() if tbl.rows}
+
     by_pc_cache: dict = {}
 
     def static_by_pc_of(fid):
@@ -326,14 +355,17 @@ def convert_capture(case_dir, arch: str, out_dir, *, launch=None,
         used_maps: set = set()
         # two passes per CTA: control_participating_warps needs all warps
         for (cta, warp), recs in sorted(by_warp[_key].items()):
-            folded, dropped = poll_folding.fold_warp(recs, static_of)
+            _trim_post_exit_nop(recs, static_of, fn_max_idx)
+            folded, dropped, origins, promoted_ready, pred_off_sleeps = \
+                poll_folding.fold_warp_ex(recs, static_of)
             dropped_polls += dropped
             patches = control_flow.flow_patches(
                 recs, static_of, static_by_pc_of, cta)
-            warps_done.append((cta, warp, recs, folded, patches))
+            warps_done.append((cta, warp, recs, folded, patches, origins,
+                               promoted_ready, pred_off_sleeps))
         # participating warps per loop key
         patches_map = {f"{cta}-{warp}": p
-                       for cta, warp, _r, _f, p in warps_done}
+                       for cta, warp, _r, _f, p, _o, _pr, _po in warps_done}
         control_flow.fill_participating(patches_map)
 
         if cta_info:
@@ -357,7 +389,7 @@ def convert_capture(case_dir, arch: str, out_dir, *, launch=None,
             rank_of = {c: i for i, c in enumerate(cluster_rank_list)}
             cluster_size = len(cluster_rank_list)
 
-        for cta, warp, recs, folded, patches in warps_done:
+        for cta, warp, recs, folded, patches, origins, promoted_ready, pred_off_sleeps in warps_done:
             sm, wslot = headers[(cta, warp)]
             cl_linear = _cta_linear(cta, grid)
             if cta not in ctas_f:
@@ -388,9 +420,12 @@ def convert_capture(case_dir, arch: str, out_dir, *, launch=None,
                     continue
                 ranks = _operand_facts.remote_ranks(rec.ops or {},
                                                     rank_of[cta])
+                rec_emit = (dataclasses.replace(rec,
+                                                after_ready=promoted_ready[pos])
+                            if pos in promoted_ready else rec)
                 ops = _operand_facts.operand_facts(
-                    rec, srow, cap_rules, rank_of[cta], ranks)
-                memory = _memory_refs(rec, srow, cap_rules, rules,
+                    rec_emit, srow, cap_rules, rank_of[cta], ranks)
+                memory = _memory_refs(rec_emit, srow, cap_rules, rules,
                                       tmaps, tm_models, tm_facts,
                                       used_maps, missing, unsupported,
                                       ranks, ops)
@@ -400,7 +435,11 @@ def convert_capture(case_dir, arch: str, out_dir, *, launch=None,
                     if ops is None:
                         ops = model.SemanticOperands()
                     ops.uniform.update(patch)
-                gsyncs, glane = _gsync.observations(rec, srow)
+                if pos in origins:
+                    if ops is None:
+                        ops = model.SemanticOperands()
+                    ops.uniform["wait_origin"] = origins[pos]
+                gsyncs, glane = _gsync.observations(rec_emit, srow)
                 if ops is None and glane:
                     ops = model.SemanticOperands(lane=glane)
                 elif glane:
@@ -408,7 +447,7 @@ def convert_capture(case_dir, arch: str, out_dir, *, launch=None,
                 writer.add_warp_instruction(model.DynamicInstruction(
                     static_index=srow.static_index,
                     active_mask=rec.active_mask,
-                    predicate_mask=rec.exec_mask,
+                    predicate_mask=0 if pos in pred_off_sleeps else rec.exec_mask,
                     memory=tuple(memory), operands=ops,
                     global_sync=gsyncs[0] if gsyncs else None))
             writer.end_warp()
@@ -738,6 +777,27 @@ def _mbarrier_preinits(arch: str, device_key: str, cta_group: int,
     return rows
 
 
+
+def _function_code_bytes(case_dir, row) -> int:
+    """16 x the instructions count of the launch's function in the
+    capture's functions.jsonl; 0 (unknown) when the capture does not
+    carry it (legacy captures, fixtures)."""
+    fjsonl = Path(case_dir) / "functions.jsonl"
+    if not fjsonl.is_file():
+        return 0
+    fid = row.get("function_id")
+    if fid is None:
+        return 0
+    for line in fjsonl.read_text().splitlines():
+        if not line.strip():
+            continue
+        frow = json.loads(line)
+        if int(frow.get("function_id", frow.get("reg", -1))) == int(fid):
+            if frow.get("instructions") is not None:
+                return 16 * int(frow["instructions"])
+            return 0
+    return 0
+
 def _launch_doc(case_dir, launch, row, device, device_key, dims, keep,
                 reference, placement, trace_sha, dropped_polls, missing,
                 unsupported, placement_trace=None, grid=None,
@@ -766,6 +826,7 @@ def _launch_doc(case_dir, launch, row, device, device_key, dims, keep,
         "occupancy_source": "tracer",
         "occupancy_active_clusters": row.get("occupancy_max_active_clusters"),
         "function_prior_launches": row.get("function_prior_launches", 0),
+        "function_code_bytes": _function_code_bytes(case_dir, row),
         "capture": str(case_dir),
         "trace_sha256": trace_sha,
         "dropped_polls": dropped_polls,

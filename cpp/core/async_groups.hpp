@@ -26,7 +26,8 @@ class AsyncGroups {
              std::uint64_t bytes);
 
   // close the open group (possibly empty -> completion = commit cycle)
-  void commit(int lane, std::uint32_t warp, std::uint64_t cycle);
+  // and return the committed group's completion cycle
+  std::uint64_t commit(int lane, std::uint32_t warp, std::uint64_t cycle);
 
   // cycle at which the wait would pass: the latest completion among
   // committed groups beyond the newest `pending_allowed` (0 = ready)
@@ -52,8 +53,23 @@ class AsyncGroups {
   void set_open_first_issue(int lane, std::uint32_t warp,
                             std::uint64_t cycle);
 
+  // per-warpgroup bulk group (kBulk, WP-2): open ops remain per-warp
+  // until commit; committed groups are keyed by warpgroup id (`wg_id`)
+  // and empty commits from non-issuing sibling warps do not push
+  // dummy groups into the warpgroup's committed queue
+  void bulk_issue(std::uint32_t warp, std::uint64_t completion,
+                  std::uint64_t bytes);
+  std::uint64_t bulk_commit(std::uint32_t warp, std::uint32_t wg_id,
+                            std::uint64_t cycle);
+  std::uint64_t bulk_earliest_ready(std::uint32_t wg_id,
+                                    std::uint64_t pending_allowed,
+                                    std::uint64_t cycle) const;
+  bool bulk_wait_ready(std::uint32_t wg_id, std::uint64_t pending_allowed,
+                       std::uint64_t cycle, std::uint64_t* earliest_ready);
+
   // latest completion among open ops and committed groups (both lanes)
   std::uint64_t drain_until(std::uint32_t warp) const;
+  std::uint64_t drain_until(std::uint32_t warp, std::uint32_t wg_id) const;
 
   // groups of one lane not yet complete at `cycle`: committed groups
   // whose completion is still ahead plus the open group when it holds
@@ -74,6 +90,12 @@ class AsyncGroups {
   // never-created and every find() consumer treats an empty state
   // identically to a miss, so no created/empty distinction is needed
   std::array<std::vector<LaneState>, 3> lanes_;
+  std::vector<std::vector<std::uint64_t>> bulk_open_;
+  struct BulkCommitted {
+    std::uint64_t completion = 0;
+    std::uint32_t issuer_warp = 0;
+  };
+  std::vector<std::deque<BulkCommitted>> bulk_wg_committed_;
 };
 
 }  // namespace cyclescope

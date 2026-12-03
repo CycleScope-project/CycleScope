@@ -20,7 +20,7 @@ enum HopperTele : std::uint32_t {
   kWgmmaLaunches = 0, kWarpgroupWaitCycles, kOccupancyStalls,
   kStealBlocks, kHandoffWaits, kFenceBlocks, kLdgstsAdjusts,
   kProxyFenceDisabled, kProxyFenceBackpressure,
-  kWgmmaPendingHolds, kHopperTeleCount
+  kWgmmaPendingHolds, kWgmmaMioHolds, kHopperTeleCount
 };
 
 class HopperModule : public ArchitectureModule {
@@ -29,6 +29,10 @@ class HopperModule : public ArchitectureModule {
   bool instance_ready(Simulator&, WarpState&,
                       const InstructionInstance&,
                       const InstanceSemantics&) override;
+  bool arch_semantic_blocked(Simulator&, const WarpState&,
+                             const InstructionInstance&,
+                             const InstanceSemantics&) const override;
+  const char* stall_detail() const override { return stall_detail_; }
   void on_instance_issue(Simulator&, WarpState&,
                          const InstructionInstance&,
                          const InstanceSemantics&,
@@ -37,13 +41,32 @@ class HopperModule : public ArchitectureModule {
   void collect_tele(std::vector<TelemetryRow>&) override;
 
  private:
+  // stall ledger: which rule produced the last blocking
+  // instance_ready verdict (statistics-only, never read for timing)
+  const char* stall_detail_ = nullptr;
   // one rendezvous per (cta, warpgroup): members arrive at their
   // wgmma instance; the last arrival is the collective launch cycle
   struct Rendezvous {
     std::uint32_t members[4] = {};
     std::uint32_t count = 0, issued = 0;
     std::uint64_t launch = 0, op_start = 0, beat = 0;
+    std::uint64_t latency = 0;
+    std::uint32_t expected = 0;
     bool launched = false;
+    bool meeting = false;
+    // cached per-op semantics for the deferred bookkeeping of warps
+    // that issued this op before it launched (same template for all
+    // members)
+    std::uint32_t flags = 0, template_index = 0;
+    std::uint64_t acc_f1 = 0, acc_f2 = 0;
+    // per member slot (warp_in_cta % 4): the warp issued this op
+    // before the launch; closes = groups the issue logically closed
+    bool pre_issued[4] = {};
+    std::uint32_t pre_closes[4] = {};
+    // per-slot semantics of the warp's own instance — synthetic jobs
+    // may issue different templates across the members
+    std::uint32_t pre_flags[4] = {}, pre_template[4] = {};
+    std::uint64_t pre_acc1[4] = {}, pre_acc2[4] = {};
   };
   // keyed by ((cta << 4 | warpgroup) << 32 | op sequence): the n-th
   // wgmma of each member warp rendezvouses with the others' n-th
@@ -59,7 +82,16 @@ class HopperModule : public ArchitectureModule {
   // launch parks the SMSPs' memory-queue classes until it launches.
   struct WgQueue {
     std::deque<std::uint64_t> op_end;
-    std::deque<std::uint64_t> group_end;
+    // (completion, closer op sequence): a warp's commit-group
+    // admission counts only the groups closed by ops before its own
+    // — the group the evaluated op itself closes belongs to the
+    // warp's own issue, not to its admission
+    std::deque<std::pair<std::uint64_t, std::uint32_t>> group_end;
+    // (active_from, complete) of the launched ops (wgmma_timing v3
+    // S2): an op counts as in flight for the issue floors from the
+    // release of its queue entry — the pipe start when the queue
+    // fields are absent — until its completion
+    std::deque<std::pair<double, std::uint64_t>> steal_window;
     std::uint64_t open_group_end = 0;
     bool group_open = false;
     bool held_launch = false;
@@ -68,11 +100,42 @@ class HopperModule : public ArchitectureModule {
   };
   // mutable: memory_queue_retry lazily pops ended op ends
   mutable std::unordered_map<std::uint64_t, WgQueue> wgq_;
+  // per-template flag (wgmma_timing v3 S1 + wgmma_dispatch_v2): the
+  // read-stage steal applies to fma_smsp, fmaheavy_smsp, and alu_smsp
+  std::vector<bool> tmpl_steal_unit_;
+  // per-SM active WGMMA steal windows (wgmma_dispatch_v2): SM-wide
+  // across all warpgroups while any WGMMA op is in [active_from, complete)
+  struct SmStealWindow {
+    double active_from = 0.0;
+    std::uint64_t complete = 0;
+    std::uint64_t floor = 0;
+    std::uint64_t reuse_floor = 0;
+    bool rs = false;
+  };
+  mutable std::vector<std::deque<SmStealWindow>> sm_steal_window_;
   // warpgroup keys registered per SMSP (key (sm << 3) | smsp) for the
   // memory-queue hold; a key is added on the SMSP of each member warp
   // at the warpgroup's first launch
   std::unordered_map<std::uint64_t, std::vector<std::uint64_t>>
       mq_keys_;
+  // per-SM WGMMA MIO command queue (wgmma_timing v4 R1): release
+  // timestamps of the queued ops in launch order; an entry releases
+  // at max(pipe start + first release, previous release + minimum
+  // interval).  Only the warpgroup's first warp waits for an entry.
+  std::unordered_map<std::uint32_t, std::deque<double>> sm_mio_q_;
+  std::unordered_map<std::uint32_t, double> sm_mio_last_rel_;
+  // fair FIFO turn queue of warpgroups whose first warp waits on the
+  // SM MIO queue: the longest-waiting warpgroup is admitted first
+  struct MioWaiter { std::uint64_t wg_key; std::uint64_t rkey; };
+  std::unordered_map<std::uint32_t, std::deque<MioWaiter>> sm_mio_waiters_;
+  // per-warp deferred bookkeeping (R4): ops the warp issued before
+  // the first warp launched them, and the groups those issues
+  // logically closed (counted pending for the commit-group limit
+  // until launched)
+  std::vector<std::uint32_t> deferred_ops_, unlaunched_groups_;
+  // per-warp meeting-point flag: set when the warp issues a
+  // WARPGROUP.ARRIVE, cleared at its next wgmma issue (R3)
+  std::vector<bool> arrive_meet_;
   // most recent wgmma's accumulator window per warp (handoff check)
   struct AccWindow {
     std::uint64_t begin = 0, count = 0, packed = 0, complete = 0;
@@ -97,6 +160,9 @@ class HopperModule : public ArchitectureModule {
   std::uint64_t pf_capacity_ = 0;
   std::vector<double> pf_sm_until_;
   std::vector<std::array<double, 4>> pf_smsp_until_;
+  // WP-3: per-warp proxy_fence drain horizon & MEMBAR.CTA drain flag
+  std::vector<double> pf_warp_until_;
+  std::vector<bool> pf_membar_drained_;
   std::uint64_t tele_[kHopperTeleCount] = {};
   // wgmma register-file issue steal (protocol-v3 C3/C4): per-warp
   // issue floor CYCLES while the warp's warpgroup has ops in flight
@@ -111,8 +177,8 @@ class HopperModule : public ArchitectureModule {
   };
   std::vector<std::vector<Inflight>> sm_inflight_;
   mutable std::uint64_t steal_applied_ = 0;
-  IssueSteal issue_steal(const Simulator&,
-                         const WarpState&) const override;
+  IssueSteal issue_steal(const Simulator&, const WarpState&,
+                         const InstructionTemplate&) const override;
   bool coresident_dependent_penalty(
       const Simulator&, const WarpState&) const override;
 
@@ -121,6 +187,20 @@ class HopperModule : public ArchitectureModule {
                                    std::uint64_t now) const override;
   std::uint32_t warpgroup_id(const Simulator& s,
                              const WarpState& w) const;
+  std::uint32_t first_warp_of(const Simulator& s, std::uint32_t cta,
+                              std::uint32_t wg) const;
+  void wgmma_launch(Simulator&, const InstructionInstance&,
+                    std::uint32_t sm, std::uint64_t key,
+                    std::uint64_t wg_key, std::uint64_t mio_depth,
+                    double mio_first_ss, double mio_first_rs,
+                    double mio_min_interval, bool mq_block);
+  void configure_steal(Simulator&, WarpState&,
+                       const InstructionInstance&);
+  void wgmma_bookkeep(Simulator&, std::uint32_t warp_index,
+                      std::uint64_t complete, std::uint32_t flags,
+                      std::uint64_t acc_f1, std::uint64_t acc_f2,
+                      std::uint32_t template_index,
+                      const InstructionInstance&);
   bool wgmma_ready(Simulator&, WarpState&,
                    const InstructionInstance&,
                    const InstanceSemantics&);

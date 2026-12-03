@@ -1,0 +1,168 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "cta_barrier_release",
+ "version": 1,
+ "frozen_before_gpu": true,
+ "date": "2026-12-02",
+ "kind": "measurement and decision (BAR.SYNC CTA barrier release scaling: participant-count linear release vs per-CTA arrival serialization, base latency, and sub-CTA participant scoping)",
+ "mechanisms": [
+  "synchronization.cta.release"
+ ],
+ "devices": [
+  "h100",
+  "b300"
+ ],
+ "why": "Both H100 and B300 currently install flat synchronization.cta.release.cycles = 16.0 (from barrier_release bar.cta.wN.warplast, where warp N-1 woke first at ~35 cycles while warps 0..1 were delayed to 37-80 cycles). Meanwhile sync_basic v1/v4 simultaneously-arriving BAR.SYNC loops grow linearly at ~7.5 + 2.0 * W cycles per barrier up to W = 32, and full-GPU compare-v1 shows loop cta_barrier systematically under-predicted (-1.26% H100, -1.70% B300). This protocol disambiguates Model A (linear participant-count release latency) vs Model B (base latency + per-CTA serialized arrival service_interval_cycles ~2.0), measures the clean base latency without early-warp distortion, and determines whether sub-CTA bar.sync 0, 128 counts partial participants (W=4) or the whole CTA (W=16).",
+ "data_seen_before_freezing": [
+  "sync_basic v1/v4 derive tables and per-PC breakdown (s.bar.w{1,2,4,8,16}, u.bar.w{2,8,32}, u.bar.g2, u.bar_late.w{1,4,16})",
+  "barrier_release h100-r4 and b300-r3 sync_bar.jsonl (showing bar.cta.w{16,32}.all.w0..wK stagger from 35 to 80 cycles)",
+  "stage5/compare/lsbs3 and attr-mem-sync/t1-exit-drain/compare-v1 site_gaps.tsv (loop cta_barrier H100 -0.01259, B300 -0.01704)"
+ ],
+ "probe": {
+  "frame": "Minimal bar.sync 0 prologue, per-thread %clock bracket around outer loop (256 iterations for cb_sim/cb_subcta, 64 iterations for cb_late/cb_split), epilogue bar.sync + SMEM load check. Dynamic SMEM per thread avoids DCE; distinct SMEM offsets (+0 vs +4096) keep early and late BAR.SYNC PCs unmerged.",
+  "cells": {
+   "cb.sim.w{1,4,8,16,32}": "All W warps in CTA simultaneously loop over bar.sync 0 + STS (1 CTA/SM, 256 iterations).",
+   "cb.late.w{4,16}": "Warp 0 runs 64-trip dependent IMAD loop before bar.sync 0; warps 1..W-1 arrive early (1 CTA/SM, 64 iterations).",
+   "cb.split8x8.w16": "16-warp CTA split 8+8: warps 0..7 arrive early together; warps 8..15 run 64-trip dependent IMAD loop then arrive together at dedicated late BAR.SYNC PC (1 CTA/SM, 64 iterations).",
+   "cb.subcta.w4of16": "16-warp CTA where only warps 0..3 loop 256x on bar.sync 0, 128; warps 4..15 wait at exit bar.sync 2 (1 CTA/SM)."
+  },
+  "gate": "tools/microbench/cta_barrier_release/gate.py verifies BAR.SYNC + STS body, distinct early/late BAR.SYNC and STS PCs for cb_late/cb_split, IMAD delay loop, BAR.SYNC 0x80 for cb_subcta, and zero MEMBAR."
+ },
+ "runner": "tools/microbench/cta_barrier_release/run.sh (direct check + capture + reference a/b + replay with build-v1, plus sync_basic v1/v4 BAR cells replay)",
+ "per_pc_criteria": {
+  "target_pcs": "Loop body post-BAR PCs and BAR.SYNC PC itself (wait + barrier classes, plus mio_throttle/not_selected at w=32); for cb_late/cb_split, specifically the dedicated late-branch BAR.SYNC/STS PCs.",
+  "reference": "Two independent hardware ncu passes (reference-a, reference-b) via cyclescope.stall.compare.compare_case(scope='loops'), plus direct clock median (t1-t0)/n.",
+  "acceptance_rule": "Engine rule + leaf values are frozen after inspecting Phase 1 hardware readings in addenda[]. On Phase 2 replay, per-BAR barrier/wait stall across cb.sim.w1..w32, cb.late.w4/w16, cb.split8x8.w16, and cb.subcta.w4of16 must match hardware trend and reduce loop cta_barrier gap on sync_basic and full-GPU 500x2."
+ },
+ "questions_and_decision_rules": {
+  "Q1_simultaneous_scaling": "Confirm per-BAR hw[barrier] + hw[wait] and direct (t1-t0)/n scaling across cb.sim.w{1,4,8,16,32} on H100 and B300 (separate barrier wait vs mio_throttle/not_selected at w=32).",
+  "Q2_late_single_warp_and_base": "Does cb.late.w{4,16} late-warp BAR.SYNC carry flat ~1-warp latency (~8-10 cyc) vs ~W-warp latency? Yields clean base release latency.",
+  "Q3_model_a_vs_model_b_decider": "In cb.split8x8.w16, does the late 8-warp branch BAR.SYNC PC carry ~cb.sim.w8 barrier stall (~21 cyc -> Model B: per-CTA serialized arrival server service_interval ~2.0 + base) or ~cb.sim.w16 barrier stall (~35 cyc -> Model A: linear participant-count release latency)?",
+  "Q4_subcta_scope": "In cb.subcta.w4of16, do warps 0..3 pay ~cb.sim.w4 barrier stall (actual_participant_warps=4) or ~cb.sim.w16 (whole CTA warps)?"
+ },
+ "not_allowed": "Do not modify engine or synchronization.cta.release leaf before recording GPU readings in addenda[].",
+ "addenda": [
+  {
+   "id": 1,
+   "date": "2026-12-02",
+   "stage": "phase1_hardware_measurement_and_decision",
+   "artifacts": {
+    "h100": "$A/stall-attribution/attr-mem-sync/t2-cta-barrier/microbench/h100",
+    "b300": "$A/stall-attribution/attr-mem-sync/t2-cta-barrier/microbench/b300",
+    "sync_basic_base": "$A/stall-attribution/attr-mem-sync/t2-cta-barrier/sync_basic_base/{h100,b300}"
+   },
+   "readings": {
+    "h100": {
+     "direct_dt_per_iter": {
+      "cb.sim.w1": 53.05,
+      "cb.sim.w4": 59.07,
+      "cb.sim.w8": 67.10,
+      "cb.sim.w16": 84.16,
+      "cb.sim.w32": 118.25,
+      "cb.late.w4_early_late": [2004.19, 2004.31],
+      "cb.late.w16_early_late": [2021.45, 2021.55],
+      "cb.split8x8.w16_early_late": [2032.17, 2032.45],
+      "cb.subcta.w4of16_part": 64.17
+     },
+     "ncu_loop_barrier_per_iter": {
+      "cb.sim.w1_sts": {"barrier": 9.01, "wait": 4.01},
+      "cb.sim.w4_sts": {"barrier": 13.53, "wait": 3.99},
+      "cb.sim.w8_sts": {"barrier": 18.05, "wait": 3.94},
+      "cb.sim.w16_sts": {"barrier": 28.51, "wait": 4.48, "not_selected": 1.47},
+      "cb.sim.w32_sts": {"barrier": 51.79, "wait": 4.60, "not_selected": 3.51},
+      "cb.late.w4_late_sts_x4": {"barrier": 9.21, "wait": 3.63},
+      "cb.late.w16_late_sts_x16": {"barrier": 6.06, "not_selected": 6.67, "wait": 3.62},
+      "cb.split8x8.w16_late_sts_x2": {"barrier": 19.57, "not_selected": 3.18, "wait": 4.15},
+      "cb.subcta.w4of16_part_sts_x4": {"barrier": 11.50, "wait": 5.65}
+     }
+    },
+    "b300": {
+     "direct_dt_per_iter": {
+      "cb.sim.w1": 53.20,
+      "cb.sim.w4": 59.19,
+      "cb.sim.w8": 67.18,
+      "cb.sim.w16": 84.19,
+      "cb.sim.w32": 118.25,
+      "cb.late.w4_early_late": [2017.83, 2017.98],
+      "cb.late.w16_early_late": [2034.11, 2034.16],
+      "cb.split8x8.w16_early_late": [2043.06, 2043.44],
+      "cb.subcta.w4of16_part": 64.34
+     },
+     "ncu_loop_barrier_per_iter": {
+      "cb.sim.w1_sts": {"barrier": 8.99, "wait": 3.99},
+      "cb.sim.w4_sts": {"barrier": 13.51, "wait": 3.99},
+      "cb.sim.w8_sts": {"barrier": 18.03, "wait": 4.06},
+      "cb.sim.w16_sts": {"barrier": 28.55, "wait": 4.96, "not_selected": 1.48},
+      "cb.sim.w32_sts": {"barrier": 51.77, "wait": 4.86, "not_selected": 3.50},
+      "cb.late.w4_late_sts_x4": {"barrier": 6.81, "wait": 4.15},
+      "cb.late.w16_late_sts_x16": {"barrier": 12.95, "not_selected": 8.43, "wait": 5.43},
+      "cb.split8x8.w16_late_sts_x2": {"barrier": 16.31, "not_selected": 3.02, "wait": 4.33},
+      "cb.subcta.w4of16_part_sts_x4": {"barrier": 13.06, "wait": 3.78}
+     }
+    }
+   },
+   "verdicts": {
+    "Q1": "Both H100 and B300 scale identically at +2.00 cyc/warp across cb.sim.w{1,4,8,16,32}.",
+    "Q2": "Late single warp cb.late.w4 stays flat like W=1 (9.21 H100 / 6.81 B300). Base release = 14.0 cyc: 4 cyc wait ([1, Dmin=5)) + 9 cyc barrier ([5, 14)) + 1 cyc selected at release.",
+    "Q3": "Decider cb.split8x8.w16 late 8 warps match cb.sim.w8 (~19.5 cyc), NOT cb.sim.w16 (~28.5 cyc) -> PROVES Model B: per-CTA arrival serialization server (service_interval_cycles = 2.0) + base release cycles = 14.0.",
+    "Q4": "cb.subcta.w4of16 bar.sync 0, 128 matches cb.sim.w4 (~11.5-13.1 cyc), confirming participant_warps = 4."
+   },
+   "frozen_change": {
+    "engine": "CtaBarrierTable per-CTA server_free_ with service_interval_cycles; cta_generation_close rel = ceil(r.service_start + cyc); DEFER_BLOCKING stall_flush splits [mark, min(control_stall_end, issue + defer_stop_distance_cycles)) onto next inst as control_floor (wait).",
+    "leaves": "hopper & blackwell synchronization.cta.release: cycles = 14.0, service_interval_cycles = 2.0, defer_stop_distance_cycles = 5 (unchanged)."
+   }
+  },
+  {
+   "id": 2,
+   "date": "2026-12-02",
+   "stage": "phase2_replay_and_full_gpu_verification",
+   "artifacts": {
+    "build": "$A/stall-attribution/attr-mem-sync/t2-cta-barrier/build-v1",
+    "microbench_v1": "$A/stall-attribution/attr-mem-sync/t2-cta-barrier/microbench-v1/{h100,b300}",
+    "sync_basic_v1": "$A/stall-attribution/attr-mem-sync/t2-cta-barrier/sync_basic_v1/{h100,b300}",
+    "full_v1": "$A/stall-attribution/attr-mem-sync/t2-cta-barrier/full-v1/{hp,bw}-fg",
+    "compare_v1": "$A/stall-attribution/attr-mem-sync/t2-cta-barrier/compare-v1"
+   },
+   "gates": {
+    "tree_validate_strict": "pass (0 violations; H100 366 leaves, B300 486 leaves)",
+    "ctest": "18/18 passed (including 6 updated pl_defer/sl_defer split checks and 4 new t2_ctabar_* tests)",
+    "pytest": "548 passed, 0 failed in pod with build-v1",
+    "full_gpu_status": "hp-fg 500/500 ok, bw-fg 500/500 ok (0 hard, 0 missing, 0 unsupported)"
+   },
+   "microbench_v1_summary": {
+    "cb.sim.w1": "H100 hw=(9.01 bar, 4.01 wait) -> t2=(9.00 bar, 4.00 wait), pc_cls 0.3604->0.1724; B300 hw=(8.99, 3.99) -> t2=(9.00, 4.00), pc_cls 0.3598->0.1715",
+    "cb.sim.w32": "H100 pc_cls 0.4769->0.3616; B300 pc_cls 0.4780->0.3624",
+    "cb.late.w4": "H100 bar 15.00->9.00 (hw 9.21), wait 0.00->4.00 (hw 3.63), pc_cls 0.0082->0.0077; B300 pc_cls 0.0133->0.0129",
+    "cb.split8x8.w16": "H100 bar 18.00->22.00 (hw 19.57+3.18ns), pc_cls 0.0354->0.0330; B300 pc_cls 0.0450->0.0431",
+    "cb.subcta.w4of16": "H100 pc_cls 0.3526->0.2763; B300 pc_cls 0.3608->0.2823",
+    "sync_basic_u.bar.w32": "H100 bar 22.57->69.88 (hw 56.16+6.85mio+2.31ns), pc_cls 0.7048->0.4258; B300 pc_cls 0.7403->0.4591"
+   },
+   "full_gpu_compare_v1_vs_t1_and_lsbs3": {
+    "h100": {
+     "attribution_error": "0.210343 (lsbs3) -> 0.208711 (t1) -> 0.208167 (t2)",
+     "attribution_error_loop": "0.141725 -> 0.141984 -> 0.141484",
+     "site_residency_error": "0.195558 -> 0.194720 -> 0.194490",
+     "pc_residency_error": "0.463996 -> 0.462561 -> 0.462100",
+     "class_error": "0.193719 -> 0.192158 -> 0.191589",
+     "kind_class_error": "0.336765 -> 0.335164 -> 0.334725",
+     "pc_class_error": "0.537225 -> 0.535656 -> 0.534929",
+     "loop_cta_barrier_gap": "-0.01259 -> -0.01231",
+     "loop_wait_gap": "-0.00670 -> -0.00616",
+     "cycle_mape": "8.63% (vs lsbs3: closer 245, farther 229)"
+    },
+    "b300": {
+     "attribution_error": "0.211457 (lsbs3) -> 0.208066 (t1) -> 0.207204 (t2)",
+     "attribution_error_loop": "0.110689 -> 0.110468 -> 0.109730",
+     "site_residency_error": "0.209147 -> 0.207361 -> 0.207484 (+0.000123 vs t1 from downstream async_wait interactions; still -0.001663 vs lsbs3)",
+     "pc_residency_error": "0.500323 -> 0.497033 -> 0.496847",
+     "class_error": "0.179988 -> 0.176596 -> 0.176196",
+     "kind_class_error": "0.345528 -> 0.342165 -> 0.340654",
+     "site_class_error": "0.298077 -> 0.294755 -> 0.293145",
+     "pc_class_error": "0.567547 -> 0.564094 -> 0.562238",
+     "loop_cta_barrier_gap": "-0.01704 -> -0.01727 (loop wait gap improved -0.01018 -> -0.00881; remaining -0.01727 cta_barrier gap is dominated by hw[long_scoreboard]=0.01734, Topic 3 MEMBAR/FENCE)",
+     "cycle_mape": "9.06% (vs lsbs3: closer 226, farther 257)"
+    }
+   }
+  }
+ ]
+}

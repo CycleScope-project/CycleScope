@@ -26,14 +26,15 @@ void AsyncGroups::issue(int lane, std::uint32_t warp,
   if (lane == kCpAsync) l.copies.push_back({completion, bytes});
 }
 
-void AsyncGroups::commit(int lane, std::uint32_t warp,
-                         std::uint64_t cycle) {
+std::uint64_t AsyncGroups::commit(int lane, std::uint32_t warp,
+                                  std::uint64_t cycle) {
   auto& l = lane_of(lane, warp);
   std::uint64_t completion = cycle;
   for (std::uint64_t c : l.open_ops) completion = std::max(completion, c);
   l.committed.push_back(completion);
   l.open_ops.clear();
   l.first_issue = ~0ull;
+  return completion;
 }
 
 std::uint64_t AsyncGroups::earliest_ready(
@@ -85,6 +86,55 @@ std::uint64_t AsyncGroups::pending_groups(int lane, std::uint32_t warp,
   return n;
 }
 
+void AsyncGroups::bulk_issue(std::uint32_t warp, std::uint64_t completion,
+                             std::uint64_t /*bytes*/) {
+  if (warp >= bulk_open_.size()) bulk_open_.resize(warp + 1);
+  bulk_open_[warp].push_back(completion);
+}
+
+std::uint64_t AsyncGroups::bulk_commit(std::uint32_t warp, std::uint32_t wg_id,
+                                       std::uint64_t cycle) {
+  if (warp >= bulk_open_.size() || bulk_open_[warp].empty()) return cycle;
+  std::uint64_t completion = cycle;
+  for (std::uint64_t c : bulk_open_[warp])
+    completion = std::max(completion, c);
+  bulk_open_[warp].clear();
+  if (wg_id >= bulk_wg_committed_.size())
+    bulk_wg_committed_.resize(wg_id + 1);
+  bulk_wg_committed_[wg_id].push_back(BulkCommitted{completion, warp});
+  return completion;
+}
+
+std::uint64_t AsyncGroups::bulk_earliest_ready(
+    std::uint32_t wg_id, std::uint64_t pending_allowed,
+    std::uint64_t cycle) const {
+  if (wg_id >= bulk_wg_committed_.size()) return 0;
+  const auto& q = bulk_wg_committed_[wg_id];
+  std::size_t p = 0;
+  while (p < q.size() && q[p].completion <= cycle) ++p;
+  const std::size_t rem = q.size() - p;
+  if (rem <= pending_allowed) return 0;
+  const std::size_t must_done = rem - pending_allowed;
+  std::uint64_t earliest = 0;
+  for (std::size_t i = 0; i < must_done; ++i)
+    earliest = std::max(earliest, q[p + i].completion);
+  return earliest;
+}
+
+bool AsyncGroups::bulk_wait_ready(std::uint32_t wg_id,
+                                  std::uint64_t pending_allowed,
+                                  std::uint64_t cycle,
+                                  std::uint64_t* earliest_ready) {
+  if (wg_id < bulk_wg_committed_.size()) {
+    auto& q = bulk_wg_committed_[wg_id];
+    while (!q.empty() && q.front().completion <= cycle) q.pop_front();
+  }
+  const std::uint64_t earliest =
+      bulk_earliest_ready(wg_id, pending_allowed, cycle);
+  if (earliest_ready) *earliest_ready = earliest;
+  return earliest <= cycle;
+}
+
 std::uint64_t AsyncGroups::drain_until(std::uint32_t warp) const {
   std::uint64_t until = 0;
   for (int lane = kBulk; lane <= kCpAsync; ++lane) {
@@ -93,6 +143,18 @@ std::uint64_t AsyncGroups::drain_until(std::uint32_t warp) const {
     for (std::uint64_t c : l->open_ops) until = std::max(until, c);
     for (std::uint64_t c : l->committed) until = std::max(until, c);
   }
+  if (warp < bulk_open_.size())
+    for (std::uint64_t c : bulk_open_[warp]) until = std::max(until, c);
+  return until;
+}
+
+std::uint64_t AsyncGroups::drain_until(std::uint32_t warp,
+                                       std::uint32_t wg_id) const {
+  std::uint64_t until = drain_until(warp);
+  if (wg_id < bulk_wg_committed_.size())
+    for (const auto& e : bulk_wg_committed_[wg_id])
+      if (e.issuer_warp == warp)
+        until = std::max(until, e.completion);
   return until;
 }
 

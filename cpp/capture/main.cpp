@@ -51,6 +51,30 @@ namespace {
   std::exit(1);
 }
 
+// Drop an unreachable function-tail NOP emitted directly after a
+// full-warp EXIT (stage 6C; mirrors python _trim_post_exit_nop).
+bool trim_post_exit_nop(std::vector<DynRecord> &recs,
+                        const StaticOf &static_of,
+                        const std::map<int, int> &fn_max_idx) {
+  if (recs.size() < 2) return false;
+  const DynRecord &last = recs.back();
+  const DynRecord &prev = recs[recs.size() - 2];
+  if (last.function_id != prev.function_id) return false;
+  const auto mit = fn_max_idx.find(int(last.function_id));
+  if (mit == fn_max_idx.end() || int(last.idx) != mit->second) return false;
+  if (!last.mrefs.empty() || !last.ops.empty() || last.has_after_ready ||
+      !last.gsync.empty())
+    return false;
+  const StaticRow *last_row = static_of(last);
+  const StaticRow *prev_row = static_of(prev);
+  if (!last_row || !prev_row) return false;
+  if (opcode_root(last_row->opcode_text) != "NOP") return false;
+  if (opcode_root(prev_row->opcode_text) != "EXIT") return false;
+  if (prev.exec_mask == 0 || prev.exec_mask != prev.active_mask) return false;
+  recs.pop_back();
+  return true;
+}
+
 std::string json_str(const std::string &line, const char *k) {
   const std::string pat = std::string("\"") + k + "\"";
   auto p = line.find(pat);
@@ -500,6 +524,10 @@ int main(int argc, char **argv) {
     t0 = n;
   };
   lap("statics");
+  std::map<int, int> fn_max_idx;
+  for (const auto &[fid, tbl] : tables)
+    if (!tbl.rows.empty())
+      fn_max_idx[fid] = tbl.rows.rbegin()->first;
   // hardware path: cl = lin*4096 + nctaid.x*256 + .y*16 + .z — unique
   // under mixed-shape launches (must match capture_pipeline.py).
   std::map<int, std::vector<WarpRecs>> by_cluster;
@@ -673,7 +701,7 @@ int main(int argc, char **argv) {
         t_desc = 0, t_ops = 0, t_opsx = 0;
     std::size_t t_addr = 0;
     // pass 1: per-warp folded positions + control-flow patches
-    std::vector<std::pair<std::set<int>, int>> foldeds;
+    std::vector<FoldResult> foldeds;
     std::vector<Patches> warp_patches;
     std::vector<Patches *> patch_ptrs;
     const StaticOf static_of = [&](const DynRecord &r) {
@@ -687,10 +715,11 @@ int main(int argc, char **argv) {
         for (const auto &[idx, r] : tables[fid].rows) m[r.inst.pc] = &r;
       return m;
     };
-    for (const auto &w : warps) {
+    for (auto &w : warps) {
+      trim_post_exit_nop(w.recs, static_of, fn_max_idx);
       foldeds.push_back(fold_warp(w.recs, static_of));
-      dropped_polls += foldeds.back().second;
-      dropped_l += foldeds.back().second;
+      dropped_polls += foldeds.back().dropped;
+      dropped_l += foldeds.back().dropped;
       warp_patches.push_back(flow_patches(
           w.recs, static_of, by_pc,
           std::uint64_t(w.x) << 40 | std::uint64_t(w.y) << 20 |
@@ -710,7 +739,7 @@ int main(int argc, char **argv) {
           if (r.has_after_ready) ++ar;
         }
         std::fprintf(stderr, "warp %u recs=%zu phasechk=%d after=%d folded=%zu\n",
-                     w.warp, w.recs.size(), ph, ar, folded.first.size());
+                     w.warp, w.recs.size(), ph, ar, folded.folded.size());
       }
       WarpRow wr;
       wr.cta_linear =
@@ -728,7 +757,8 @@ int main(int argc, char **argv) {
       const int crank = rank[{int(w.x), int(w.y), int(w.z)}];
       int pos = 0;
       for (const auto &r : w.recs) {
-        if (folded.first.count(pos++)) continue;
+        const int rpos = pos++;
+        if (folded.folded.count(rpos)) continue;
         const StaticRow *srow = row_of(r.function_id, r.idx);
         if (!srow) continue;   // missing static_row
         // patch position key uses 0-based record pos before fold-skip
@@ -737,16 +767,28 @@ int main(int argc, char **argv) {
                                   : std::chrono::steady_clock::time_point{};
         d.static_index = static_cast<std::uint32_t>(srow->static_index);
         d.active_mask = r.active_mask;
-        d.predicate_mask = r.exec_mask;
+        d.predicate_mask =
+            folded.pred_off_sleeps.count(rpos) ? 0u : r.exec_mask;
+        DynRecord r_emit = r;
+        if (const auto pr = folded.promoted_ready.find(rpos);
+            pr != folded.promoted_ready.end()) {
+          r_emit.has_after_ready = true;
+          r_emit.after_ready = pr->second;
+        }
         {
-          const auto ranks = remote_ranks(r.ops, crank);
-          auto ops = operand_facts(r, *srow, cap_rules, crank, &ranks);
+          const auto ranks = remote_ranks(r_emit.ops, crank);
+          auto ops = operand_facts(r_emit, *srow, cap_rules, crank, &ranks);
           const auto mrefs = memory_refs(
-              r, *srow, cap_rules, tms, missing_l,
+              r_emit, *srow, cap_rules, tms, missing_l,
               unsupported_l, ranks, ops ? &*ops : nullptr);
-          const auto pit = patches.find(pos - 1);
-          if (pit != patches.end() && !ops)
+          const auto pit = patches.find(rpos);
+          const auto wo = folded.wait_origin.find(rpos);
+          if ((pit != patches.end() || wo != folded.wait_origin.end()) &&
+              !ops)
             ops = SemanticOperands{};
+          if (wo != folded.wait_origin.end())
+            uput_wrap(*ops, "wait_origin",
+                      static_cast<std::int64_t>(wo->second));
           if (pit != patches.end()) {
             for (const auto &[k, v, is_int] : pit->second.entries) {
               if (!k.empty() && k[0] == '_') continue;
@@ -754,7 +796,7 @@ int main(int argc, char **argv) {
               else uput_str(*ops, k, v);
             }
           }
-          const auto gso = observations(r, *srow);
+          const auto gso = observations(r_emit, *srow);
           if (!gso.lane.empty() && !ops) ops = SemanticOperands{};
           if (ops)
             for (const auto &k : gso.lane_order) {
@@ -1129,6 +1171,25 @@ int main(int argc, char **argv) {
       if (!oc.empty()) li.occupancy_active_clusters = std::stoll(oc);
       const std::string fp = json_str(lr.raw, "function_prior_launches");
       if (!fp.empty()) li.function_prior_launches = std::stoll(fp);
+      {
+        // 16 x the instructions count of the launch's function in the
+        // capture's functions.jsonl; 0 (unknown) when absent.
+        std::ifstream fj(case_dir + "/functions.jsonl");
+        const std::string fid = json_str(lr.raw, "function_id");
+        if (fj && !fid.empty()) {
+          std::string fl;
+          while (std::getline(fj, fl)) {
+            if (fl.empty()) continue;
+            const std::string id = json_str(fl, "function_id");
+            if (!id.empty() && std::stoll(id) == std::stoll(fid)) {
+              const std::string ni = json_str(fl, "instructions");
+              if (!ni.empty())
+                li.function_code_bytes = 16 * std::stoll(ni);
+              break;
+            }
+          }
+        }
+      }
     }
     {
       std::ifstream dj(case_dir + "/device.json");

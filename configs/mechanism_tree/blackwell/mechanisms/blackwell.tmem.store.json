@@ -35,6 +35,15 @@
        "sources": [
         "mechtree.w1.tmem.store.tmem_shape.x1"
        ]
+      },
+      "pipe_service_cycles": {
+       "model": {
+        "kind": "constant",
+        "value": 0.9341397849462363
+       },
+       "sources": [
+        "mechtree.w5.tmem_ii"
+       ]
       }
      },
      "scope": "warp"
@@ -64,6 +73,15 @@
        },
        "sources": [
         "mechtree.w1.tmem.store.tmem_shape.x2"
+       ]
+      },
+      "pipe_service_cycles": {
+       "model": {
+        "kind": "constant",
+        "value": 0.9999999999999998
+       },
+       "sources": [
+        "mechtree.w5.tmem_ii"
        ]
       }
      },
@@ -95,6 +113,15 @@
        "sources": [
         "mechtree.w1.tmem.store.tmem_shape.x4"
        ]
+      },
+      "pipe_service_cycles": {
+       "model": {
+        "kind": "constant",
+        "value": 1.9999999999999996
+       },
+       "sources": [
+        "mechtree.w5.tmem_ii"
+       ]
       }
      },
      "scope": "warp"
@@ -124,6 +151,15 @@
        },
        "sources": [
         "mechtree.w1.tmem.store.tmem_shape.x8"
+       ]
+      },
+      "pipe_service_cycles": {
+       "model": {
+        "kind": "constant",
+        "value": 3.999999999999999
+       },
+       "sources": [
+        "mechtree.w5.tmem_ii"
        ]
       }
      },
@@ -155,6 +191,15 @@
        "sources": [
         "mechtree.w1.tmem.store.tmem_shape.x16"
        ]
+      },
+      "pipe_service_cycles": {
+       "model": {
+        "kind": "constant",
+        "value": 8.0
+       },
+       "sources": [
+        "mechtree.w5.tmem_ii"
+       ]
       }
      },
      "scope": "warp"
@@ -184,6 +229,15 @@
        },
        "sources": [
         "mechtree.w1.tmem.store.tmem_shape.x32"
+       ]
+      },
+      "pipe_service_cycles": {
+       "model": {
+        "kind": "constant",
+        "value": 16.0
+       },
+       "sources": [
+        "mechtree.w5.tmem_ii"
        ]
       }
      },
@@ -215,6 +269,15 @@
        "sources": [
         "mechtree.w1.tmem.store.tmem_shape.x64"
        ]
+      },
+      "pipe_service_cycles": {
+       "model": {
+        "kind": "constant",
+        "value": 32.0
+       },
+       "sources": [
+        "mechtree.w5.tmem_ii"
+       ]
       }
      },
      "scope": "warp"
@@ -245,6 +308,15 @@
        "sources": [
         "mechtree.w1.tmem.store.tmem_shape.16dp256bit"
        ]
+      },
+      "pipe_service_cycles": {
+       "model": {
+        "kind": "constant",
+        "value": 8.0
+       },
+       "sources": [
+        "mechtree.w5.tmem_ii"
+       ]
       }
      },
      "scope": "warp"
@@ -273,6 +345,15 @@
          "model": {
           "kind": "constant",
           "value": 1
+         },
+         "sources": [
+          "mechtree.tmem.16x32bx2"
+         ]
+        },
+        "pipe_service_cycles": {
+         "model": {
+          "kind": "constant",
+          "value": 1.0
          },
          "sources": [
           "mechtree.tmem.16x32bx2"
@@ -307,6 +388,15 @@
          "sources": [
           "mechtree.tmem.16x32bx2"
          ]
+        },
+        "pipe_service_cycles": {
+         "model": {
+          "kind": "constant",
+          "value": 1.0
+         },
+         "sources": [
+          "mechtree.tmem.16x32bx2"
+         ]
         }
        },
        "scope": "warp"
@@ -333,6 +423,15 @@
          "model": {
           "kind": "constant",
           "value": 1
+         },
+         "sources": [
+          "mechtree.tmem.16x32bx2"
+         ]
+        },
+        "pipe_service_cycles": {
+         "model": {
+          "kind": "constant",
+          "value": 2.0000000000000004
          },
          "sources": [
           "mechtree.tmem.16x32bx2"
@@ -367,6 +466,15 @@
          "sources": [
           "mechtree.tmem.16x32bx2"
          ]
+        },
+        "pipe_service_cycles": {
+         "model": {
+          "kind": "constant",
+          "value": 4.000000000000001
+         },
+         "sources": [
+          "mechtree.tmem.16x32bx2"
+         ]
         }
        },
        "scope": "warp"
@@ -393,6 +501,15 @@
          "model": {
           "kind": "constant",
           "value": 1
+         },
+         "sources": [
+          "mechtree.tmem.16x32bx2"
+         ]
+        },
+        "pipe_service_cycles": {
+         "model": {
+          "kind": "constant",
+          "value": 8.0
          },
          "sources": [
           "mechtree.tmem.16x32bx2"
@@ -427,6 +544,15 @@
          "sources": [
           "mechtree.tmem.16x32bx2"
          ]
+        },
+        "pipe_service_cycles": {
+         "model": {
+          "kind": "constant",
+          "value": 16.0
+         },
+         "sources": [
+          "mechtree.tmem.16x32bx2"
+         ]
         }
        },
        "scope": "warp"
@@ -453,6 +579,15 @@
          "model": {
           "kind": "constant",
           "value": 1
+         },
+         "sources": [
+          "mechtree.tmem.16x32bx2"
+         ]
+        },
+        "pipe_service_cycles": {
+         "model": {
+          "kind": "constant",
+          "value": 32.0
          },
          "sources": [
           "mechtree.tmem.16x32bx2"
@@ -503,6 +638,15 @@
        },
        "sources": [
         "mechtree.w8.tmem2.st_w"
+       ]
+      },
+      "pipe_service_cycles": {
+       "model": {
+        "kind": "constant",
+        "value": 64.0
+       },
+       "sources": [
+        "mechtree.w5.tmem_ii"
        ]
       }
      },

@@ -1,15 +1,15 @@
-split	0.9	17544	0	1.9
-convert-shard4	2.2	291728	0	4.0
-convert-shard1	2.2	291728	0	6.2
-convert-shard3	2.2	291728	0	8.3
-convert-shard2	2.2	298048	0	10.5
-convert-shard0	2.3	308712	0	12.9
-segments-shard3	4.3	308712	0	17.2
-segments-shard4	4.5	308712	0	21.6
-segments-shard1	4.7	308712	0	26.3
-segments-shard0	4.7	308712	0	31.0
-segments-shard2	5.1	308712	0	36.1
-convert	2.3	308712	0
-segments	5.1	308712	0
-build	0.8	308712	0	36.8
-sim	13.8	798048	0	50.6
+split	1.2	17420	0	2.0
+convert-shard2	3.2	296644	0	4.6
+convert-shard3	3.2	296644	0	7.0
+convert-shard1	3.2	296644	0	9.5
+convert-shard4	3.4	296644	0	12.5
+convert-shard0	3.7	308156	0	15.8
+segments-shard3	4.7	308156	0	19.9
+segments-shard2	5.4	308156	0	24.8
+segments-shard1	7.5	308156	0	31.9
+segments-shard4	7.3	308156	0	38.8
+segments-shard0	7.8	308156	0	46.1
+convert	3.7	308156	0
+segments	7.8	308156	0
+build	0.9	308156	0	46.8
+sim	16.7	834164	0	63.5

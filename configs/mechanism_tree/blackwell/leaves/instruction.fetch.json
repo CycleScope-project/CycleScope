@@ -110,6 +110,33 @@
     "sources": [
      "ifetch.b300.v3"
     ]
+   },
+   "launch_first_line_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 546.3
+    },
+    "sources": [
+     "kernel_boundary.b300.v1"
+    ]
+   },
+   "launch_stream_cycles_per_line": {
+    "model": {
+     "kind": "constant",
+     "value": 3.75
+    },
+    "sources": [
+     "ifetch_gpc.b300.v1"
+    ]
+   },
+   "gcc_cycles_per_line": {
+    "model": {
+     "kind": "constant",
+     "value": 1.0
+    },
+    "sources": [
+     "ifetch_gpc.b300.v1"
+    ]
    }
   }
  }

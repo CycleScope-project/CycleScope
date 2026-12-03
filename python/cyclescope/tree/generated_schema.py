@@ -3,7 +3,26 @@
 SCHEMAS = {
  "blackwell.tmem": {
   "fields": {
-   "columns_live": 0
+   "columns_live": 0,
+   "empty_fence_cycles": 1,
+   "sttm_read_barrier_lead_cycles": 2,
+   "tcgen05_l1_depth": 3,
+   "tcgen05_l1_drain_block_scaled_pair_cycles": 13,
+   "tcgen05_l1_drain_commit_cycles": 8,
+   "tcgen05_l1_drain_commit_pair_cycles": 14,
+   "tcgen05_l1_drain_copy_cycles": 7,
+   "tcgen05_l1_drain_mma_cycles": 6,
+   "tcgen05_l1_drain_mma_pair_cycles": 12,
+   "tcgen05_l1_latency_copy_cycles": 11,
+   "tcgen05_l1_latency_cycles": 5,
+   "tcgen05_l2_depth": 4,
+   "tcgen05_mma_l2_release_cycles": 10,
+   "tcgen05_mma_l2_release_ratio": 9,
+   "tcgen05_pair_queue_depth": 15,
+   "tcgen05_pair_release_copy_cycles": 19,
+   "tcgen05_pair_release_mma_cycles": 17,
+   "tcgen05_pair_release_mma_operand_read_ratio": 18,
+   "tcgen05_pair_staging_depth": 16
   },
   "id": 31
  },
@@ -24,6 +43,9 @@ SCHEMAS = {
    "base_ready_many": 1,
    "control_envelope": 4,
    "earliest_issue": 5,
+   "fallthrough_hold_cycles": 6,
+   "fallthrough_resolve_cycles": 8,
+   "resolve_cycles": 7,
    "unreused_additional": 2
   },
   "id": 5
@@ -34,8 +56,11 @@ SCHEMAS = {
    "capacity_l1_bytes": 7,
    "enabled": 0,
    "fetch_parallelism": 13,
+   "gcc_cycles_per_line": 17,
    "l0_ways": 14,
+   "launch_first_line_cycles": 15,
    "launch_prefetch_bytes": 11,
+   "launch_stream_cycles_per_line": 16,
    "line_bytes": 1,
    "prefetch_depth_lines": 3,
    "sharing": 12,
@@ -52,10 +77,21 @@ SCHEMAS = {
    "issue_group_resource": 11,
    "issue_interval_cycles": 7,
    "max_inflight": 5,
+   "pair_destination_stage_micro_ops": 18,
    "queue_class": 6,
    "resource": 10,
    "result_latency_cycles": 1,
-   "single_source_issue_interval_cycles": 12
+   "return_chain": 14,
+   "return_interval_cycles": 13,
+   "single_source_issue_interval_cycles": 12,
+   "sm_service_interval_cycles": 15,
+   "stage_admit_count": 19,
+   "stage_micro_ops": 17,
+   "stage_residence_cycles": 20,
+   "stage_slot_direct_cycles": 21,
+   "stage_slot_parked_cycles": 22,
+   "stage_slot_resource": 23,
+   "warp_inflight_group": 16
   },
   "id": 1
  },
@@ -63,7 +99,10 @@ SCHEMAS = {
   "fields": {
    "cold_extra_cycles": 1,
    "dual_sm_envelope_cycles": 3,
+   "entry_fragment_wait_cycles": 6,
    "envelope_cycles": 2,
+   "exit_branch_resolve_cycles": 4,
+   "exit_drain_tail_cycles": 5,
    "warm_cycles": 0
   },
   "id": 25
@@ -98,13 +137,33 @@ SCHEMAS = {
  "memory.constant_cache": {
   "fields": {
    "bank0_access_cycles": 6,
+   "bank0_block_fetch_cycles": 23,
+   "bank0_preload_code_bytes": 24,
    "bank0_uniform_access_cycles": 7,
+   "block_bytes": 18,
+   "block_fetch_cycles": 19,
    "capacity_bytes": 2,
    "enabled": 0,
    "hit_latency_cycles": 4,
+   "launch_code_hold_cycles": 25,
+   "launch_code_hold_full_bytes": 26,
+   "launch_code_hold_min_bytes": 27,
    "line_bytes": 1,
    "miss_latency_cycles": 5,
-   "same_line_latency_cycles": 3
+   "same_line_latency_cycles": 3,
+   "uniform_bank0_cold_hold_cycles": 8,
+   "uniform_cold_hold_cycles": 9,
+   "uniform_few_warps_limit": 21,
+   "uniform_fill_interval_cycles": 14,
+   "uniform_first_touch_cycles": 12,
+   "uniform_first_touch_few_warps_cycles": 20,
+   "uniform_first_touch_min_smsps": 22,
+   "uniform_reread_cycles": 13,
+   "uniform_resident_hold_cycles": 10,
+   "vector_bank0_cold_latency_cycles": 11,
+   "vector_fill_interval_cycles": 17,
+   "vector_first_touch_cycles": 15,
+   "vector_reread_cycles": 16
   },
   "id": 27
  },
@@ -257,6 +316,8 @@ SCHEMAS = {
   "fields": {
    "collector": 2,
    "enabled": 0,
+   "queue_entries": 4,
+   "read_latency_cycles": 3,
    "reads_per_cycle": 1
   },
   "id": 33
@@ -274,10 +335,15 @@ SCHEMAS = {
   "fields": {
    "cursor_commit": 1,
    "eligible_policy": 0,
+   "holder_policy": 8,
    "issue_slots": 2,
+   "normal_order": 7,
+   "selection_policy": 6,
    "try_next_on_block": 3,
    "unit_grant_policy": 5,
-   "yield_policy": 4
+   "yield_policy": 4,
+   "yield_position_cycles": 10,
+   "yielded_order": 9
   },
   "id": 7
  },
@@ -288,16 +354,36 @@ SCHEMAS = {
    "cut_extra_cycles": 14,
    "cut_service_cycles": 15,
    "cycles": 0,
+   "defer_stop_distance_cycles": 21,
    "drain_bytes_per_cycle": 10,
    "enabled": 1,
+   "has_chain_turn": 28,
+   "is_global_entry": 27,
    "launch_hold_blocks_memory_queue": 12,
    "memory_queue_hold_above_pending_ops": 13,
+   "mio_queue_beat_divisor": 36,
+   "mio_queue_depth": 33,
+   "mio_queue_first_release_rs_cycles": 35,
+   "mio_queue_first_release_ss_cycles": 34,
+   "mio_queue_min_release_interval_cycles": 38,
+   "mio_queue_overhead_cycles": 37,
    "operand_read_bytes_per_cycle": 9,
+   "origin_hold_cycles": 22,
    "pending_commit_groups_limit": 11,
+   "pipe_service_cycles": 32,
+   "queue_depth_count": 23,
+   "read_after_release_cycles": 39,
+   "release_interval_cycles": 24,
    "resource": 2,
+   "result_after_release_cycles": 31,
    "reuse_flag_floor_cycles": 6,
    "rs_extra_half_cycles": 7,
    "sector_cost_ratio": 20,
+   "service_interval_cycles": 16,
+   "sm_depth_count": 30,
+   "sm_start_interval_cycles": 29,
+   "start_interval_ratio": 26,
+   "start_latency_cycles": 25,
    "suspended_wake_cycles": 8,
    "syncs_wake_cycles": 4
   },

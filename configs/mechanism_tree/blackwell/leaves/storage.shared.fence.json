@@ -4,10 +4,10 @@
    "cycles": {
     "model": {
      "kind": "constant",
-     "value": 5.0
+     "value": 0.0
     },
     "sources": [
-     "shared.b300.store_step.experimental"
+     "membar_fence_drain.b300.v1"
     ]
    },
    "enabled": {
@@ -16,7 +16,16 @@
      "value": 1
     },
     "sources": [
-     "shared.b300.store_step.experimental"
+     "membar_fence_drain.b300.v1"
+    ]
+   },
+   "service_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 1.0
+    },
+    "sources": [
+     "membar_fence_drain.b300.v1"
     ]
    }
   },

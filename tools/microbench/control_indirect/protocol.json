@@ -1,0 +1,157 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "control_indirect",
+ "version": 1,
+ "frozen_before_gpu": true,
+ "date": "2026-12-02",
+ "kind": "survey first, install after review: measure BRX, BRXU, CALL/RET, BREAK, WARPSYNC.ALL / WARPSYNC Rx / WARPSYNC.EXCLUSIVE+ELECT, and diverged WARPSYNC after ALU work vs NANOSLEEP.SYNCS",
+ "mechanisms": [
+  "control.branch (or new indirect-branch / call-return / warpsync mechanisms)",
+  "instruction.service (BRX, BRXU, CALL, RET, BREAK, WARPSYNC)",
+  "stall attribution placement (fallthrough +16, target, RET +16, WARPSYNC +16, branch_resolving vs wait vs no_instruction vs sleeping)"
+ ],
+ "devices": [
+  "h100",
+  "b300"
+ ],
+ "why": "After Topic 1 (compare-cb2), branch_resolving is 100% single-sidedly underpredicted on both GPUs (H100: 0 above / 27 below loop, 0/5 outside; B300: 0/29 loop, 0/34 outside). Full-GPU ncu_source audit across 500x2 cases shows two unmodeled sources: (1) BRX (176 BW / 8 HP cases), BRXU (19 BW / 1 HP), CALL/RET (25 BW / 1 HP, e.g. DGF-FP8-TT-C04 0x9590 RET -> 0x95a0 fallthrough ex=0 carrying 211.5 cyc/warp branch_resolving), BREAK (7 BW / 54 HP); (2) WARPSYNC (319 HP / 456 BW cases, largest single branch_resolving gap on both GPUs, with both converged/non-sleeping WARPSYNC -> next branch_resolving and massive WARPSYNC + 16 branch_resolving after diverged NANOSLEEP.SYNCS).",
+ "data_seen_before_freezing": [
+  "compare-cb2/{hp,bw}/{class_gaps.tsv,kind_gaps.tsv,cases/*.json}",
+  "stall-attribution/reference/{hp,bw}/*/ncu_source.csv",
+  "tools/microbench/branch_basic/protocol.json, placement/protocol.json, sleep_warpsync_basic/protocol.json"
+ ],
+ "probe": {
+  "chain": "tools/microbench/control_indirect/{gen.py,build.sh,run.sh,check_values.py,derive.py} + ptx_kernel/{build.sh,run_rows.sh}; 14 probes, 20 cells per architecture (sm_90a, sm_103a). ci_ws_all_uni uses mode-free sass_patch from uncalled ws_donor in the same module to place WARPSYNC.ALL without barrier overhead; ci_ws_coll_div emits WARPSYNC.EXCLUSIVE R0 + ELECT on half-warp masks; all other probes are passthrough PTX. Gate requires 0 LDL/STL spills and exact target SASS opcodes on both sm_90a and sm_103a.",
+  "cells": {
+   "ci.bra.t": "control: taken forward BRA in N=128 loop (k=1)",
+   "ci.brx.t / .nt / .t.w4 / .t.w16": "vector BRX over 4 targets L0..L3 (L0 at BRX+16); k=2 (taken non-fallthrough) vs k=0 (L0 fallthrough target); 1, 4, 16 warps/CTA",
+   "ci.brx.div": "divergent vector BRX (lanes 0..15 -> L1, lanes 16..31 -> L2, BSSY/BSYNC reconvergence)",
+   "ci.brxu.t / .nt": "uniform BRXU over 4 targets L0..L3; k=2 vs k=0",
+   "ci.call_ret / .body / .w4": ".func indirect-prototype CALL.REL.NOINC -> RET.REL.NODEC (with RET+16 BRA pad), minimal 1-ALU vs 8-ALU body, 1 and 4 warps/CTA",
+   "ci.break.uni / .div": "BSSY + BREAK (+ BREAK.RELIABLE on sm_103a) + BSYNC inside loop, uniform vs divergent exit",
+   "ci.ws.all.uni": "converged WARPSYNC.ALL in N=128 loop (mode-free replaced from ws_donor)",
+   "ci.ws.reg.uni": "converged WARPSYNC R0 with uniform parameter mask k=0xffffffff after bar.sync 0",
+   "ci.ws.all.div / .div_long": "diverged WARPSYNC.ALL with NO NANOSLEEP executed (lane 0 runs k=8 or k=64 dependent ALU loop while other lanes branch directly to WARPSYNC.ALL via untaken try_wait guard)",
+   "ci.ws.coll.div": "diverged half-warp WARPSYNC.EXCLUSIVE R0; ELECT inside loop",
+   "ci.ws.sleep.k500 / .k8000": "diverged lane-0 NANOSLEEP.SYNCS mbarrier.try_wait vs lanes 1..31 at WARPSYNC.ALL with warp-1 delay k=500 (132/148 CTAs) vs k=8000 (16 CTAs)"
+  }
+ },
+ "questions_before_data": {
+  "Q1_BRX": "Per-BRX latency on H100 & B300 across taken (k=2), fallthrough (k=0), divergent (.div), and multi-warp (.w4/.w16); how it splits across BRX+16 fallthrough wait vs target branch_resolving/no_instruction vs BSYNC?",
+  "Q2_BRXU": "Per-BRXU latency and class/PC placement vs vector BRX (taken k=2 vs L0 fallthrough k=0; does BRXU skip BSSY/BSYNC overhead completely)?",
+  "Q3_CALL_RET": "Per-CALL and per-RET latency & PC/class placement (specifically CALL+16 / callee entry for CALL, and RET+16 unexecuted fallthrough branch_resolving vs CALL+16 return target)?",
+  "Q4_BREAK": "Does BREAK carry an extra latency/branch_resolving cost beyond the enclosing BSSY/BSYNC reconvergence model (uniform vs divergent)?",
+  "Q5_WARPSYNC_own": "In ci.ws.all.uni, ci.ws.reg.uni, ci.ws.coll.div: what is the own cycle cost and stall class/PC placement (on WARPSYNC vs WARPSYNC+16) when lanes arrive together?",
+  "Q6_WARPSYNC_wait": "When lanes arrive asynchronously at WARPSYNC.ALL due to pure ALU work (k=8 vs k=64, NO NANOSLEEP) or diverged NANOSLEEP.SYNCS (k=500 vs k=8000), does WARPSYNC+16 carry a fixed redirect/resolve cost or a wait-duration-dependent branch_resolving/wait cost, and what lands on SYNCS.PHASECHK?"
+ },
+ "install": "Installed control.branch four-piece extension (schema instance_timing.fallthrough_resolve_cycles id=8; axes branch_divergent & control_register_target; 16 leaves across BRA/BREAK/BRX/BRXU/BSYNC/CALL/RET/WARPSYNC; divergent BRX/WARPSYNC-Rx redispatch on BSYNC). Blackwell uses measured B300 values; Hopper uses experimental transfer values cross-checked against H100 500-case ncu_source pending afd-ci-h100-v2.",
+ "not_allowed": "No value from full-GPU cases or other devices; do not tune parameters to full-GPU residuals.",
+ "addenda": [
+  {
+   "date": "2026-12-02",
+   "run": "afd-ci-b300-m (queue B300; 20/20 direct/capture/ref-a/ref-b/replay ok, wrong_threads=0); afd-ci-h100-v2 queued Pending on queue H100",
+   "artifact": "$A/stall-attribution/attr-front-dispatch/control_indirect/b300 and $A/stall-attribution/attr-front-dispatch/ci-derive-b300.txt",
+   "readings_b300_base_vs_hw": {
+    "ci.bra.t": {"period_med": 34.523, "hw_tot_br": 389.0, "sim_base_tot_br": 389.0, "attr": 0.1261, "pc_cls": 0.1697, "cycle_ratio": 0.923},
+    "ci.brx.t": {"period_med": 125.320, "hw_tot_br": 5765.0, "sim_base_tot_br": 1797.0, "attr": 0.2844, "pc_cls": 0.3737, "cycle_ratio": 0.729},
+    "ci.brx.nt": {"period_med": 123.922, "hw_tot_br": 5765.0, "sim_base_tot_br": 1797.0, "attr": 0.2905, "pc_cls": 0.2999, "cycle_ratio": 0.713},
+    "ci.brx.div": {"period_med": 209.953, "hw_tot_br": 11269.0, "sim_base_tot_br": 3205.0, "attr": 0.4024, "pc_cls": 0.5470, "cycle_ratio": 0.598},
+    "ci.brx.t.w4": {"period_med": 125.039, "hw_tot_br": 5767.0, "sim_base_tot_br": 1797.0, "attr": 0.3106, "pc_cls": 0.3966, "cycle_ratio": 0.699},
+    "ci.brx.t.w16": {"period_med": 138.883, "hw_tot_br": 6383.8, "sim_base_tot_br": 1669.6, "attr": 0.4491, "pc_cls": 0.5337, "cycle_ratio": 0.687},
+    "ci.brxu.t": {"period_med": 85.203, "hw_tot_br": 1157.0, "sim_base_tot_br": 773.0, "attr": 0.0995, "pc_cls": 0.2204, "cycle_ratio": 0.920},
+    "ci.brxu.nt": {"period_med": 84.172, "hw_tot_br": 1157.0, "sim_base_tot_br": 773.0, "attr": 0.0771, "pc_cls": 0.1087, "cycle_ratio": 0.908},
+    "ci.call_ret": {"period_med": 144.801, "hw_tot_br": 8332.0, "sim_base_tot_br": 397.0, "attr": 0.4642, "pc_cls": 0.5368, "cycle_ratio": 0.545},
+    "ci.call_ret.body": {"period_med": 166.793, "hw_tot_br": 8332.0, "sim_base_tot_br": 397.0, "attr": 0.4088, "pc_cls": 0.4747, "cycle_ratio": 0.607},
+    "ci.call_ret.w4": {"period_med": 144.820, "hw_tot_br": 8340.0, "sim_base_tot_br": 397.0, "attr": 0.4874, "pc_cls": 0.5723, "cycle_ratio": 0.526},
+    "ci.break.uni": {"period_med": 104.602, "hw_tot_br": 2821.0, "sim_base_tot_br": 1797.0, "attr": 0.1049, "pc_cls": 0.1583, "cycle_ratio": 0.910},
+    "ci.break.div": {"period_med": 354.508, "hw_tot_br": 17925.0, "sim_base_tot_br": 7045.0, "attr": 0.2756, "pc_cls": 0.3363, "cycle_ratio": 0.728},
+    "ci.ws.all.uni": {"period_med": 32.684, "hw_tot_br": 389.0, "sim_base_tot_br": 389.0, "attr": 0.0599, "pc_cls": 0.1093, "cycle_ratio": 0.915},
+    "ci.ws.reg.uni": {"period_med": 60.633, "hw_tot_br": 4237.0, "sim_base_tot_br": 397.0, "attr": 0.4975, "pc_cls": 0.5343, "cycle_ratio": 0.502},
+    "ci.ws.all.div": {"period_med": 334.047, "hw_tot_br": 10116.0, "sim_base_tot_br": 3458.0, "attr": 0.2403, "pc_cls": 0.2697, "cycle_ratio": 0.770},
+    "ci.ws.all.div_long": {"period_med": 1734.094, "hw_tot_br": 15812.0, "sim_base_tot_br": 12482.0, "attr": 0.1110, "pc_cls": 0.1234, "cycle_ratio": 0.886},
+    "ci.ws.coll.div": {"period_med": 175.266, "hw_tot_br": 10253.0, "sim_base_tot_br": 2445.0, "attr": 0.3872, "pc_cls": 0.4041, "cycle_ratio": 0.615},
+    "ci.ws.sleep.k500": {"period_med": 700.953, "hw_tot_br": 2074.8, "sim_base_tot_br": 121.0, "attr": 0.7227, "pc_cls": 0.7751, "cycle_ratio": 0.275},
+    "ci.ws.sleep.k8000": {"period_med": 8186.969, "hw_tot_br": 4141.5, "sim_base_tot_br": 67.0, "attr": 0.9723, "pc_cls": 0.9787, "cycle_ratio": 0.028}
+   },
+   "installed_model_b300": "BRXU/direct CALL 10.33 (4 hold, 0 fres, 3 res); BRX/RET/register-CALL 38.33 (4, 28, 3); divergent fallthrough BRA 7 (4, 2, 0); BSYNC/BREAK final 13 (4, 8, 0) & non-final 16 (4, 6, 3); WARPSYNC.ALL uniform 0 & divergent 63 (8, 44, 6); register-mask WARPSYNC Rx / .EXCLUSIVE 35 (4, 30, 0); non-final BSYNC redispatches pending BRX or register-mask WARPSYNC inside the region."
+  },
+  {
+   "date": "2026-12-02",
+   "commit_under_test": "aa51c2ae",
+   "gates": "tree build && tree validate --strict ok (h100: 381 leaves, b300: 501 leaves, all 5 leaf conventions = 0); ctest 18/18 passed (0.96s); pytest 539 passed, 13 skipped",
+   "b300_microbench_sim_ci_v2": {
+    "artifact": "$A/stall-attribution/attr-front-dispatch/control_indirect/b300/sim-ci-v2 and $A/stall-attribution/attr-front-dispatch/ci-derive-b300-v2.txt",
+    "cells_done": "18/18 valid non-sleep cells DONE, hard=0",
+    "mean_18": {"attr": 0.0700, "site": 0.0617, "pc": 0.0848, "pc_cls": 0.0995, "floor_pc_cls": 0.0654, "baseline_attr": 0.3386, "baseline_pc_cls": 0.3961},
+    "target_tot_br": {
+     "ci.bra.t": "389.0 / 389.0",
+     "ci.brx.t": "5765.0 / 5765.0 (attr=0.0293)",
+     "ci.brx.nt": "5765.0 / 5765.0 (attr=0.0375)",
+     "ci.brx.div": "11269.0 / 11269.0 (attr=0.0739)",
+     "ci.brx.t.w4": "5765.0 / 5767.0",
+     "ci.brx.t.w16": "5585.8 / 6383.8 (-12.5%, cycle_ratio=0.845)",
+     "ci.brxu.t": "1157.0 / 1157.0",
+     "ci.brxu.nt": "1157.0 / 1157.0",
+     "ci.call_ret": "8319.0 / 8332.0 (attr=0.0190, pc_cls=0.0394)",
+     "ci.call_ret.body": "8319.0 / 8332.0 (attr=0.0202, pc_cls=0.0401)",
+     "ci.call_ret.w4": "8319.0 / 8340.0",
+     "ci.break.uni": "2821.0 / 2821.0 (attr=0.0335)",
+     "ci.break.div": "9733.0 / 17925.0",
+     "ci.ws.all.uni": "389.0 / 389.0",
+     "ci.ws.reg.uni": "4237.0 / 4237.0",
+     "ci.ws.all.div": "10114.0 / 10116.0 (attr=0.0647)",
+     "ci.ws.all.div_long": "15810.0 / 15812.0 (attr=0.0768)",
+     "ci.ws.coll.div": "10253.0 / 10253.0 (attr=0.0240)"
+    }
+   },
+   "known_residuals": {
+    "ci.ws.sleep": "Unthrottled %clock busy-wait producer collapsed to 1 iteration under NVBit capture (23.8 insts/iter, baseline cycle_ratio=0.275/0.028); accurate 63-cycle divergent WARPSYNC.ALL slows consumer below NVBit-truncated producer, causing PTX mbarrier 2-phase wraparound (phase=16/32) -- probe capture artifact, not an engine bug.",
+    "ci.brx.t.w16": "5585.8 vs 6383.8 (-12.5%) multi-warp (16 warps/SM) indirect-branch contention residual.",
+    "ci.break.div": "9733.0 vs 17925.0 tail WARPSYNC.ALL multi-pass reconvergence residual.",
+    "afd-ci-h100-v2": "Timed out waiting for queue H100 GPU pod after 30m; Hopper leaves remain experimental (control_indirect.h100.v1, cross-checked against H100 500-case ncu_source and verified on full-GPU 500/500)."
+   },
+   "full_gpu_500x2": {
+    "artifact": "$A/stall-attribution/attr-front-dispatch/{full-ci,compare-ci}",
+    "h100_hp": {
+     "cases": "500/500 ok",
+     "metrics": "attr 0.2103(lsbs3)/0.2104(cb2)->0.2097, site 0.1956->0.1952, pc 0.4640/0.4641->0.4632, kind_cls 0.3368->0.3358, pc_cls 0.5372/0.5373->0.5363, cycle_mape 0.0867->0.0861",
+     "branch_resolving": "loop -0.00189->-0.00187 (0 high/26 low vs 0/27), outside -0.00141->-0.00112 (0 high/4 low vs 0/5)"
+    },
+    "b300_bw": {
+     "cases": "500/500 ok",
+     "metrics": "attr 0.2115(lsbs3)/0.2088(cb2)->0.2075, site 0.2091/0.2115->0.2098, pc 0.5003/0.4939->0.4924, kind_cls 0.3388->0.3372, pc_cls 0.5675/0.5612->0.5593, cycle_mape 0.0928->0.0916",
+     "branch_resolving": "loop -0.00277->-0.00240 (0 high/27 low vs 0/29), outside -0.00328->-0.00274 (0 high/26 low vs 0/34)"
+    }
+   },
+   "h100_silicon_backfill": {
+    "job": "afd-wd-h100-m3",
+    "artifact": "$A/stall-attribution/attr-front-dispatch/control_indirect/h100, $A/stall-attribution/attr-front-dispatch/ci-derive-h100.txt, $A/stall-attribution/attr-front-dispatch/ci-compare-h100/",
+    "direct_value_checks": "20/20 ok (wrong_threads=0 on l0/l2)",
+    "replay": "18/18 valid non-sleep cells DONE (2 NANOSLEEP cells unsupported in replay, same as B300)",
+    "mean_18": {"attr": 0.0713, "site": 0.0626, "pc": 0.0929, "pc_cls": 0.1091, "floor_attr": 0.0165, "floor_pc_cls": 0.0566},
+    "target_tot_br": {
+     "ci.bra.t": "389.0 / 389.0",
+     "ci.brx.t": "5765.0 / 5765.0",
+     "ci.brx.nt": "5765.0 / 5765.0",
+     "ci.brx.div": "11269.0 / 11269.0",
+     "ci.brx.t.w4": "5765.0 / 5766.5",
+     "ci.brx.t.w16": "5727.7 / 6366.1 (no_instruction/drain residual)",
+     "ci.brxu.t": "1157.0 / 1157.0",
+     "ci.brxu.nt": "1157.0 / 1157.0",
+     "ci.call_ret": "8333.0 / 8332.0",
+     "ci.call_ret.body": "8333.0 / 8332.0",
+     "ci.call_ret.w4": "8333.0 / 8333.3",
+     "ci.break.uni": "2821.0 / 2821.0",
+     "ci.break.div": "9477.0 / 9477.0",
+     "ci.ws.all.uni": "389.0 / 389.0",
+     "ci.ws.reg.uni": "4237.0 / 4237.0",
+     "ci.ws.all.div": "10117.0 / 10116.0",
+     "ci.ws.all.div_long": "15813.0 / 15812.0",
+     "ci.ws.coll.div": "10253.0 / 10253.0"
+    },
+    "class_gaps": "loop branch_resolving mean_signed=-0.00161, outside +0.00005",
+    "promotion": "control_indirect.h100.v1 promoted from experimental to measured"
+   }
+  }
+ ]
+}

@@ -1,23 +1,286 @@
 {
- "doc": "control_envelope: cycles a warp waits after issuing a BRA before its next issue (redirect / predicate resolution floor on the next dynamic instance, control_floor via InstanceTiming.control_envelope). branch_taken is a converter axis (1 when the warp's next dynamic instance's static pc is not pc + 16, else 0; last instance of a warp = 0). The leaf excludes target instruction fetch (cold lines are charged by instruction.fetch). Measured by control_branch protocol v1: serialized forward branches over 16 B with an early-resolved predicate.",
+ "doc": "control_envelope: cycles a warp waits after issuing a control instruction before its next issue (redirect / serialization / predicate resolution floor on the next dynamic instance, control_floor via InstanceTiming.control_envelope). The four placement fields split the active stall across fallthrough_hold_cycles (wait on pc+16), fallthrough_resolve_cycles (branch_resolving on pc+16), resolve_cycles (branch_resolving on next_pc), and refetch (no_instruction on next_pc). branch_taken, branch_divergent, and control_register_target are converter axes.",
  "program": {
   "event": "control_transition",
   "operation_classes": [
-   "BRA"
+   "BRA",
+   "BREAK",
+   "BRX",
+   "BRXU",
+   "BSYNC",
+   "CALL",
+   "RET",
+   "WARPSYNC"
   ],
   "parameter_schema": "instance_timing"
  },
  "root": {
-  "parameter": {
-   "fields": "device"
-  }
+  "partition_axis": "predicated_on",
+  "children": [
+   {
+    "guard": {
+     "axis": "predicated_on",
+     "operator": "eq",
+     "value": 0
+    },
+    "parameter": {
+     "fields": "device"
+    }
+   },
+   {
+    "guard": {
+     "axis": "predicated_on",
+     "operator": "eq",
+     "value": 1
+    },
+    "partition_axis": "operation_class",
+    "partition_domain": [
+     "BRA",
+     "BREAK",
+     "BRX",
+     "BRXU",
+     "BSYNC",
+     "CALL",
+     "RET",
+     "WARPSYNC"
+    ],
+    "children": [
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "BRA"
+      },
+      "partition_axis": "branch_taken",
+      "children": [
+       {
+        "guard": {
+         "axis": "branch_taken",
+         "operator": "eq",
+         "value": 0
+        },
+        "partition_axis": "branch_divergent",
+        "children": [
+         {
+          "guard": {
+           "axis": "branch_divergent",
+           "operator": "eq",
+           "value": 0
+          },
+          "parameter": {
+           "fields": "device"
+          }
+         },
+         {
+          "guard": {
+           "axis": "branch_divergent",
+           "operator": "eq",
+           "value": 1
+          },
+          "parameter": {
+           "fields": "device"
+          }
+         }
+        ]
+       },
+       {
+        "guard": {
+         "axis": "branch_taken",
+         "operator": "eq",
+         "value": 1
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "BREAK"
+      },
+      "partition_axis": "branch_taken",
+      "children": [
+       {
+        "guard": {
+         "axis": "branch_taken",
+         "operator": "eq",
+         "value": 0
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "branch_taken",
+         "operator": "eq",
+         "value": 1
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "BRX"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "BRXU"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "BSYNC"
+      },
+      "partition_axis": "branch_taken",
+      "children": [
+       {
+        "guard": {
+         "axis": "branch_taken",
+         "operator": "eq",
+         "value": 0
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "branch_taken",
+         "operator": "eq",
+         "value": 1
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "CALL"
+      },
+      "partition_axis": "control_register_target",
+      "children": [
+       {
+        "guard": {
+         "axis": "control_register_target",
+         "operator": "eq",
+         "value": 0
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "control_register_target",
+         "operator": "eq",
+         "value": 1
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "RET"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "WARPSYNC"
+      },
+      "partition_axis": "control_register_target",
+      "children": [
+       {
+        "guard": {
+         "axis": "control_register_target",
+         "operator": "eq",
+         "value": 0
+        },
+        "partition_axis": "branch_taken",
+        "children": [
+         {
+          "guard": {
+           "axis": "branch_taken",
+           "operator": "eq",
+           "value": 0
+          },
+          "parameter": {
+           "fields": "device"
+          }
+         },
+         {
+          "guard": {
+           "axis": "branch_taken",
+           "operator": "eq",
+           "value": 1
+          },
+          "parameter": {
+           "fields": "device"
+          }
+         }
+        ]
+       },
+       {
+        "guard": {
+         "axis": "control_register_target",
+         "operator": "eq",
+         "value": 1
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     }
+    ]
+   }
+  ]
  },
  "field_models": {
   "control_envelope": {
-   "kind": "discrete",
-   "axes_subset_of": [
-    "branch_taken"
-   ]
+   "kind": "constant"
+  },
+  "fallthrough_hold_cycles": {
+   "kind": "constant"
+  },
+  "fallthrough_resolve_cycles": {
+   "kind": "constant"
+  },
+  "resolve_cycles": {
+   "kind": "constant"
   }
  }
 }

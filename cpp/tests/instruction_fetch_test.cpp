@@ -221,6 +221,218 @@ int main() {
     f.configure(c);
     (void)f;
   }
+  // (l) 6A-B stream-channel inheritance & distinct-body parallelism:
+  // (1) 8 warps on the same jump chain (lines 2, 18, 34, 50) inherit
+  // the stream's channel and pay >= 100 cycles per jump block instead of
+  // hopping onto idle channels for a 20-cycle dip;
+  // (2) 4 warps on 4 distinct straight-line bodies still use 4 separate
+  // channels and all finish their cold first line at t = 120.
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 5;
+    c.capacity_l0 = 32768; c.capacity_l1 = 114688; c.l0_ways = 4;
+    c.stream_l1 = 20; c.stream_l2 = 50; c.stream_cold = 120;
+    c.launch_prefetch = 512 * 128; c.parallelism = 8;
+    InstructionFetch f;
+    f.configure(c);
+    std::uint64_t t[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+    for (int blk = 0; blk < 4; ++blk) {
+      const std::uint64_t addr = (2 + blk * 16) * 128;
+      for (int w = 0; w < 8; ++w) {
+        const std::uint64_t r = f.ready(0, 0, std::uint32_t(w), addr, t[w], w);
+        if (blk >= 2) assert(r >= t[w] + 100);
+        t[w] = r + 12;
+      }
+    }
+  }
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 5;
+    c.stream_l1 = 20; c.stream_l2 = 50; c.stream_cold = 120;
+    c.parallelism = 8;
+    InstructionFetch f;
+    f.configure(c);
+    for (int w = 0; w < 4; ++w) {
+      const std::uint64_t addr = std::uint64_t(1000 * (w + 1)) * 128;
+      assert(f.ready(0, std::uint32_t(w), std::uint32_t(w), addr, 0, w) == 120);
+    }
+  }
+  // (m) 6A-B unarrived launch-window jump floor: a non-sequential jump to
+  // a launch-prefetch line not yet in L1 pays at least stream_l2 (50)
+  // rather than stream_l1 (20), while sequential line 1 keeps <= 20.
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 5;
+    c.stream_l1 = 20; c.stream_l2 = 50; c.stream_cold = 120;
+    c.launch_prefetch = 64 * 128; c.parallelism = 8;
+    InstructionFetch f;
+    f.configure(c);
+    f.launch_prefetch(0, 0, 0, 0, 0);
+    assert(f.ready(0, 0, 0, 0, 0, 0) == 20);
+    assert(f.ready(0, 0, 0, 1 * 128, 20, 0) <= 40);
+    assert(f.ready(0, 0, 0, 32 * 128, 40, 0) >= 40 + 50);
+  }
+  // (n) Shared entry line 0 does not permanently collapse warp channels
+  // once channel 0 is idle: distinct cold jumps still use parallel channels.
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 5;
+    c.stream_l1 = 20; c.stream_l2 = 50; c.stream_cold = 120;
+    c.parallelism = 8;
+    InstructionFetch f;
+    f.configure(c);
+    for (std::uint32_t w = 0; w < 4; ++w)
+      f.ready(0, 0, w, 0, 0, w);
+    for (std::uint32_t w = 0; w < 4; ++w) {
+      const std::uint64_t addr = std::uint64_t(1000 * (w + 1)) * 128;
+      assert(f.ready(0, 0, w, addr, 1000, w) == 1000 + 120);
+    }
+  }
+  // (o) ifetch_gpc v1 launch_stream MSHR wait: head line 0 lands at
+  // launch_first_line (546), while an early jump into 32 KiB (line 256)
+  // at now=650 waits for the launch_stream GCC arrival (546 + 960 = 1506)
+  // before L0 delivery, whereas sequential line 1 arrives cleanly.
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 4;
+    c.capacity_l0 = 32768; c.capacity_l1 = 114688; c.l0_ways = 4;
+    c.stream_l1 = 18; c.stream_l2 = 49; c.stream_cold = 143;
+    c.launch_prefetch = 65536; c.launch_first_line = 546;
+    c.launch_stream = 3.75; c.parallelism = 8;
+    InstructionFetch f;
+    f.configure(c);
+    f.launch_prefetch(0, 0, 0, 0, 0);
+    assert(f.ready(0, 0, 0, 0, 0, 0) == 546);
+    assert(f.ready(0, 0, 0, 128, 560, 0) <= 560 + 20);
+    const std::uint64_t r_jump = f.ready(0, 0, 0, 256 * 128, 650, 0);
+    assert(r_jump >= 546 + 960 + 18);
+  }
+  // (p) ifetch_gpc v1 per-GPC GCC port contention: 20 SMs sharing one
+  // GPC fetching 128 L1-resident lines each serialize on gcc_cycles_per_line=1.0
+  // (shared_max >= 1000 + 20 * 128), whereas 1 SM on a lone GPC finishes
+  // without cross-SM GCC serialization (solo_t < 2450).
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 4;
+    c.capacity_l0 = 4096; c.capacity_l1 = 114688; c.l0_ways = 4;
+    c.stream_l1 = 10; c.stream_l2 = 49; c.stream_cold = 143;
+    c.launch_prefetch = 65536; c.launch_first_line = 0;
+    c.launch_stream = 1.0; c.gcc_cycles_per_line = 1.0; c.parallelism = 8;
+    for (std::uint32_t sm = 0; sm < 20; ++sm) c.sm_gpc[sm] = 1;
+    c.sm_gpc[20] = 2;
+    InstructionFetch f;
+    f.configure(c);
+    for (std::uint32_t sm = 0; sm <= 20; ++sm)
+      f.launch_prefetch(sm, 0, 0, 0, 0);
+    std::vector<std::uint64_t> shared_t(20, 1000);
+    for (std::uint64_t l = 0; l < 128; ++l) {
+      for (std::uint32_t sm = 0; sm < 20; ++sm) {
+        const std::uint64_t r = f.ready(sm, 0, 0, l * 128, shared_t[sm], sm);
+        shared_t[sm] = r + 1;
+      }
+    }
+    std::uint64_t shared_max = 0;
+    for (std::uint32_t sm = 0; sm < 20; ++sm)
+      if (shared_t[sm] > shared_max) shared_max = shared_t[sm];
+    std::uint64_t solo_t = 1000;
+    for (std::uint64_t l = 0; l < 128; ++l) {
+      const std::uint64_t r = f.ready(20, 0, 0, l * 128, solo_t, 20);
+      solo_t = r + 1;
+    }
+    assert(shared_max >= 1000 + 20 * 128);
+    assert(solo_t < 2450 && shared_max > solo_t + 1000);
+  }
+  // (q) Out-of-order future launch_stream request on same GPC does not
+  // poison the GPC port for another warp requesting an already-ready line
+  // at now (warp 1 arrives <= 710 + stream_l1 instead of waiting past 1858).
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 4;
+    c.capacity_l0 = 32768; c.capacity_l1 = 114688; c.l0_ways = 4;
+    c.stream_l1 = 18; c.stream_l2 = 49; c.stream_cold = 143;
+    c.launch_prefetch = 65536; c.launch_first_line = 546;
+    c.launch_stream = 3.75; c.gcc_cycles_per_line = 1.0; c.parallelism = 8;
+    c.sm_gpc[0] = 1;
+    InstructionFetch f;
+    f.configure(c);
+    f.launch_prefetch(0, 0, 0, 0, 0);
+    assert(f.ready(0, 0, 0, 0, 0, 0) == 546);
+    const std::uint64_t far_r = f.ready(0, 0, 0, 350 * 128, 700, 0);
+    assert(far_r >= 546 + 1312);
+    const std::uint64_t near_r = f.ready(0, 0, 1, 10 * 128, 710, 1);
+    assert(near_r <= 710 + 18);
+  }
+  // (r) No s.last_arrival channel poisoning: warp 8 (ch=0) jumping to
+  // line 350 (launch_stream arrival 1858) at now=700 does NOT block
+  // warp 0 (also ch=0) demanding settled launch_only line 34 at now=710
+  // (arrives at 710 + stream_l2 = 759 instead of > 1858).
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 4;
+    c.capacity_l0 = 32768; c.capacity_l1 = 114688; c.l0_ways = 4;
+    c.stream_l1 = 18; c.stream_l2 = 49; c.stream_cold = 143;
+    c.launch_prefetch = 65536; c.launch_first_line = 546;
+    c.launch_stream = 3.75; c.gcc_cycles_per_line = 1.0; c.parallelism = 8;
+    c.sm_gpc[0] = 1;
+    InstructionFetch f;
+    f.configure(c);
+    f.launch_prefetch(0, 0, 0, 0, 0);
+    assert(f.ready(0, 0, 0, 0, 0, 0) == 546);
+    const std::uint64_t far_r = f.ready(0, 0, 0, 350 * 128, 700, 8);
+    assert(far_r >= 546 + 1312);
+    const std::uint64_t near_r = f.ready(0, 0, 0, 34 * 128, 710, 0);
+    assert(near_r == 710 + 49);
+  }
+  // (s) launch_only keeps fetch_jump v1 active on settled GCC-prefetched
+  // lines for far jumps (> 2 lines / adjacent 256 B block), while +2-line
+  // adjacent jumps and sequential streaming pay stream_l1.
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 4;
+    c.capacity_l0 = 32768; c.capacity_l1 = 114688; c.l0_ways = 4;
+    c.stream_l1 = 18; c.stream_l2 = 49; c.stream_cold = 143;
+    c.launch_prefetch = 65536; c.launch_first_line = 546;
+    c.launch_stream = 3.75; c.parallelism = 8;
+    InstructionFetch f;
+    f.configure(c);
+    f.launch_prefetch(0, 0, 0, 0, 0);
+    assert(f.ready(0, 0, 0, 0, 0, 0) == 546);
+    // Line 4 was prefetched by line 0's sequential burst and is staged at 700;
+    // stepping from line 4 (+2 -> line 6, adjacent 256 B block) hits launch_only
+    // and pays stream_l1 (18), whereas jumping +6 -> line 12 pays stream_l2 (49).
+    assert(f.ready(0, 0, 0, 4 * 128, 700, 0) == 700);
+    const std::uint64_t adj_r = f.ready(0, 0, 0, 6 * 128, 700, 0);
+    assert(adj_r == 700 + 18);
+    const std::uint64_t jump6_r = f.ready(0, 0, 0, 12 * 128, 800, 0);
+    assert(jump6_r == 800 + 49);
+    const std::uint64_t jump_r = f.ready(0, 0, 0, 18 * 128, 950, 0);
+    assert(jump_r >= 950 + 49);
+    for (std::uint64_t l = 19; l <= 22; ++l)
+      assert(f.ready(0, 0, 0, l * 128, 1100, 0) == 1100);
+    const std::uint64_t seq_r = f.ready(0, 0, 0, 23 * 128, 1100, 0);
+    assert(seq_r == 1100 + 18);
+  }
+  // (t) Multi-SM GCC port reservation: SM 0's future sequential prefetches
+  // reserve at pl_avail rather than now, so SM 1's simultaneous demand at now
+  // arrives <= now + stream_l1 + 2 instead of queuing behind SM 0's burst.
+  {
+    FetchConfig c;
+    c.enabled = true; c.line_bytes = 128; c.prefetch_depth = 4;
+    c.capacity_l0 = 32768; c.capacity_l1 = 114688; c.l0_ways = 4;
+    c.stream_l1 = 18; c.stream_l2 = 49; c.stream_cold = 143;
+    c.launch_prefetch = 65536; c.launch_first_line = 546;
+    c.launch_stream = 3.75; c.gcc_cycles_per_line = 1.0; c.parallelism = 8;
+    c.sm_gpc[0] = 0; c.sm_gpc[1] = 0;
+    InstructionFetch f;
+    f.configure(c);
+    f.launch_prefetch(0, 0, 0, 0, 0);
+    f.launch_prefetch(1, 0, 0, 0, 0);
+    assert(f.ready(0, 0, 0, 0, 0, 0) == 546);
+    assert(f.ready(1, 0, 0, 0, 0, 1) == 546);
+    assert(f.ready(0, 0, 0, 20 * 128, 700, 0) == 700 + 49);
+    const std::uint64_t sm1_r = f.ready(1, 0, 0, 1 * 128, 700, 1);
+    assert(sm1_r <= 700 + 18 + 2);
+  }
   std::puts("instruction_fetch_test ok");
   return 0;
 }

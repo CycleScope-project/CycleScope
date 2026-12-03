@@ -34,7 +34,7 @@ CycleScope 是一个逐周期仿真器，重建 kernel 在 NVIDIA GPU 上的一�
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/record-dark.svg">
-    <img src="docs/assets/record-light.svg" alt="一个线程块的发射日志：8 个 warp、15,787 个周期，按每个 warp 在等什么着色" width="100%">
+    <img src="docs/assets/record-light.svg" alt="一个线程块的发射日志：8 个 warp、15,642 个周期，按每个 warp 在等什么着色" width="100%">
   </picture>
 </p>
 
@@ -88,7 +88,7 @@ bash examples/run_examples.sh hopper deepgemm_einsum_05
 
 | 用例 | 指令数 | 仿真周期 | 硬件周期 | 误差 |
 |---|---|---|---|---|
-| `deepgemm_einsum_05` | 357,980 | 15,787 | 15,625 | 1.04 % |
+| `deepgemm_einsum_05` | 357,980 | 15,642 | 15,625 | 0.11 % |
 
 `bash examples/run_examples.sh` 跑完全部十个。想要逐指令的记录，安装命令行并加上 `--ledgers`：
 
@@ -164,9 +164,9 @@ cyclescope run     --suite hopper/local --case my_kernel --out out/mine
 
 ## 进行中的工作
 
-stall 归因的优化正在 [`stall-attribution`](https://github.com/CycleScope-project/CycleScope/tree/stall-attribution) 分支上进行。目标是让仿真结果与 Nsight Compute 的结果不只在总周期数上对齐：warp 为什么在等、这次等待落在哪条指令上，都要与 `ncu` 对同一次 launch 的报告一致。这样你可以在自己关心的粒度上，把 CycleScope 的仿真和 `ncu` 的 profile 放在一起对照：整个 kernel、某一类 stall，或者单条指令。
+stall 归因正在对照 Nsight Compute 校准。目标是让仿真结果与 Nsight Compute 的结果不只在总周期数上对齐：warp 为什么在等、这次等待落在哪条指令上，都要与 `ncu` 对同一次 launch 的报告一致。这样你可以在自己关心的粒度上，把 CycleScope 的仿真和 `ncu` 的 profile 放在一起对照：整个 kernel、某一类 stall，或者单条指令。
 
-该分支仍在开发中，目前的周期精度低于 `main`。
+已完成的部分已在 `main` 中（`cyclescope stall` 把一次运行与硬件 stall 采样对比），后续工作在 [`stall-attribution`](https://github.com/CycleScope-project/CycleScope/tree/stall-attribution) 分支上继续。
 
 ## 精度
 
@@ -181,10 +181,10 @@ CycleScope 在 1,000 个生产 kernel 上评估，每架构 500 个，取自 cuB
 
 | GPU | kernel 数 | 平均误差（MAPE） | 第 90 百分位误差 | 中位 仿真 / 硬件 |
 |---|---|---|---|---|
-| NVIDIA H100（Hopper） | 500 | 7.93 % | 17.2 % | 0.947 |
-| NVIDIA B300（Blackwell） | 500 | 7.64 % | 14.8 % | 0.952 |
+| NVIDIA H100（Hopper） | 500 | 6.74 % | 15.7 % | 0.961 |
+| NVIDIA B300（Blackwell） | 500 | 7.11 % | 14.0 % | 0.957 |
 
-这张表背后的逐 kernel 结果在 `suites/<arch>/full_gpu/results/`，每个 kernel 的逐指令记录在 [CycleScope-records](https://github.com/CycleScope-project/CycleScope-records)。[精度与验证](docs/zh/release-validation.md)说明了参照怎么取、还检查了什么、没检查什么。
+这张表背后的逐 kernel 结果在 `suites/<arch>/full_gpu/results/`，每个 kernel 的逐指令记录在 [CycleScope-records](https://github.com/CycleScope-project/CycleScope-records)（其 `v1` 由 CycleScope `v0.1.0` 产生，周期数与当前引擎不同）。[精度与验证](docs/zh/release-validation.md)说明了参照怎么取、还检查了什么、没检查什么。
 
 ---
 

@@ -373,6 +373,10 @@ SemRow d_mbarrier_wait(const DynOps &d, SemanticsContext &c, int cta,
     r.fields["block_offset"] = *b;
   if (auto *t = uniform(d, {"timeout_hint", "suspend_time_hint"}))
     r.fields["timeout_hint"] = *t;
+  if (auto *o = uniform(d, {"wait_origin"}); o && *o) {
+    r.flags |= SEMA_FLAG_WAIT_ORIGIN;
+    r.earliest_issue = *o;
+  }
   return r;
 }
 
@@ -690,7 +694,10 @@ SemRow d_nanosleep(const StaticInfo &st, const DynOps &d,
   // last polled mbarrier's awaited phase completes
   const auto opc = upper(st.opcode);
   const bool syncs = opc.find(".SYNCS") != std::string::npos;
-  auto r = row(SemKind::nanosleep, syncs ? SEMA_FLAG_SYNCS : 0);
+  int flags = syncs ? SEMA_FLAG_SYNCS : 0;
+  if (syncs && d.active_mask != 0 && d.active_mask != 0xFFFFFFFFu)
+    flags |= SEMA_FLAG_DIVERGED;
+  auto r = row(SemKind::nanosleep, flags);
   r.fields["requested_ns"] = first_op(d, {"requested_ns", "ns"}, 0);
   return r;
 }

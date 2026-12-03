@@ -56,16 +56,26 @@
  },
  "mechtree.w9.memq.store_path": {
   "artifact": "artifacts/mechtree/results/wave9/memq_model.json#/store_path",
-  "description": "MEASURED B300 store acknowledgment path: st.global.u32 + fence.sc.gpu (MEMBAR.SC.GPU/ERRBAR/CGAERRBAR/CCTL.IVALL) on a cold line (fresh region of an 8 GiB buffer, not L2-resident) vs the same line warm right after: cold 604.98 / warm 604.12 and cold 615.80 / warm 614.53 cycles (means of 64 lines x 16 launches per GPU); memq_rules.store_path (cold within 10% of warm) -> 0: stores complete at L2, they do not wait for DRAM. probes/memq.cu ack.*; timing results kept in shared memory so no timing store is pending at the next fence. hardware NVIDIA B300 SXM6 AC GPU-0380f7e8-4ce6-a5d0-7eb9-10d8c3ad9574 and GPU-bcb6d477-2441-4742-bdca-071716ceb43e, driver 580.159.03, CUDA 13.2.78; probe commit 05e18b5e (clean tree), run memq-107.",
+  "description": "MEASURED B300 store acknowledgment path: st.global.u32 + fence.sc.gpu (MEMBAR.SC.GPU/ERRBAR/CGAERRBAR/CCTL.IVALL) on a cold line (fresh region of an 8 GiB buffer, not L2-resident) vs the same line warm right after: cold 604.98 / warm 604.12 and cold 615.80 / warm 614.53 cycles (means of 64 lines x 16 launches per GPU); memq_rules.store_path (cold within 10% of warm) -> 0: stores complete at L2, they do not wait for DRAM. probes/memq.cu ack.*; timing results kept in shared memory so no timing store is pending at the next fence. hardware NVIDIA B300 SXM6 AC GPU-0380f7e8-4ce6-a5d0-7eb9-10d8c3ad9574 and GPU-bcb6d477-2441-4742-bdca-071716ceb43e, driver 580.159.03, CUDA 13.2.78; probe commit 05e18b5e (clean tree), run memq-107 (queue).",
   "evidence": "measured"
  },
  "mechtree.w9.sched.issue_slots": {
   "artifact": "artifacts/mechtree/results/wave9/slots_memq_model.json#/issue_slots",
-  "description": "MEASURED B300 issue slots per SMSP = 1: probes/alu.cu slots.FFMA+LOP3.r6.wps4 (4 warps per SMSP, 6 FFMA + 2 LOP3 independent chains per warp step; SASS gate exact counts). The pipes alone allow 24 cycles per step-group (FFMA 1.00, LOP3 2.00 cycles per warp instruction per SMSP, same-run thr controls), one issue slot forces 32; observed 1.0089 / 1.0130 cycles per instruction (32.3 per group, IPC 0.989), stable on both GPUs; sched_rules.issue_slots_ok (IPC <= 1.03). hardware NVIDIA B300 SXM6 AC GPU-0380f7e8-4ce6-a5d0-7eb9-10d8c3ad9574 and GPU-bcb6d477-2441-4742-bdca-071716ceb43e, driver 580.159.03, CUDA 13.2.78; probe commit 6df9518e (clean tree), run slots-memq-109.",
+  "description": "MEASURED B300 issue slots per SMSP = 1: probes/alu.cu slots.FFMA+LOP3.r6.wps4 (4 warps per SMSP, 6 FFMA + 2 LOP3 independent chains per warp step; SASS gate exact counts). The pipes alone allow 24 cycles per step-group (FFMA 1.00, LOP3 2.00 cycles per warp instruction per SMSP, same-run thr controls), one issue slot forces 32; observed 1.0089 / 1.0130 cycles per instruction (32.3 per group, IPC 0.989), stable on both GPUs; sched_rules.issue_slots_ok (IPC <= 1.03). hardware NVIDIA B300 SXM6 AC GPU-0380f7e8-4ce6-a5d0-7eb9-10d8c3ad9574 and GPU-bcb6d477-2441-4742-bdca-071716ceb43e, driver 580.159.03, CUDA 13.2.78; probe commit 6df9518e (clean tree), run slots-memq-109 (queue).",
   "evidence": "measured"
  },
+ "sched_basic.v1": {
+  "artifact": "$A/stall-attribution/sched_basic/{h100,b300} and sched_basic-d (readings: tools/microbench/sched_basic/protocol.json and its addendum of 2026-11-23); installation protocol tools/microbench/warp_sched/protocol.json",
+  "description": "sched_basic v1 (both devices; a.* / r.* cells on the q and m frames, the D per-warp windows, two reference passes against the replay's per-pc samples) and the installation protocol warp_sched v4 (rule S1): a warp is in the yielded class from the issue of an instruction with the yield hint (control bit 4) until its next issue; the classes decide the issue order of an SMSP (selection_policy 1). The ring cursor that moved past a hinted issuer is rejected by the deciding cells of sched_basic v1 on both devices. One issue slot per cycle.",
+  "evidence": "measured"
+ },
+ "warp_sched.v2": {
+  "artifact": "tools/microbench/warp_sched/protocol-v2.json (addenda; v1 and v3 addenda in protocol.json / protocol-v3.json); replays $A/stall-attribution/warp_sched2/h<H>o<O>y<Y>/h100",
+  "description": "EXPERIMENTAL: order inside the yield classes (warp_sched v2 S2, fourteen holder / order combinations replayed on the H100 probe cells sched_basic, plan_pilot-r2, mio_basic-v2w32): holder_policy 1 = the warp that took the SMSP's slot last, whenever that was, goes first unless it is yielded; normal_order 0 = the other un-yielded warps least recently issued first; yielded_order 0 = the yielded warps earliest yield first. Best of the combinations (h1o0y0) on those cells; acceptance W1 (parked pcs) not met (53 % of the cells), so the values are not a measured quantity of the hardware.",
+  "evidence": "experimental"
+ },
  "structural.execution_units": {
-  "artifact": "mechanism-merge-plan.md (design note, not shipped)",
+  "artifact": "dev/design/mechanism-merge-plan.md",
   "description": "Execution units shared by both architectures (mechanism-merge-plan 2.1): one copy per scope, modelled by the service leaf's issue_interval_cycles (initiation interval) and an optional measured in-flight cap (max_inflight_per_copy, 0 = none). The resource's own initiation_interval_cycles field is not read by the engine (kept 1).",
   "evidence": "structural"
  },

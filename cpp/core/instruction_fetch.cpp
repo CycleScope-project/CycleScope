@@ -1,5 +1,9 @@
 #include "instruction_fetch.hpp"
 
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+
 namespace cyclescope {
 
 void InstructionFetch::Lru::touch(std::uint64_t l) {
@@ -27,7 +31,46 @@ void InstructionFetch::configure(FetchConfig c) {
   streams_[1] = cfg_.stream_l2;
   streams_[2] = cfg_.stream_cold;
   sms_.clear();
+  warps_.clear();
+  gpc_port_busy_.clear();
   l0_hits = l1_lines = l2_lines = cold_lines = staged_hits = 0;
+}
+
+std::uint64_t InstructionFetch::reserve_gcc(std::uint32_t sm,
+                                            std::uint64_t req_t,
+                                            std::uint64_t now) {
+  const double dur = cfg_.gcc_cycles_per_line;
+  if (dur <= 0.0) return 0;
+  auto& busy = gpc_port_busy_[gpc_of(sm)];
+  const double now_d = static_cast<double>(now);
+  std::size_t prune = 0;
+  while (prune < busy.size() && busy[prune].second <= now_d + 1e-9) ++prune;
+  if (prune > 0)
+    busy.erase(busy.begin(), busy.begin() + static_cast<std::ptrdiff_t>(prune));
+
+  double start = static_cast<double>(req_t);
+  std::size_t idx = 0;
+  while (idx < busy.size() && busy[idx].second <= start + 1e-9) ++idx;
+  while (idx < busy.size() && busy[idx].first < start + dur - 1e-9) {
+    start = busy[idx].second;
+    ++idx;
+  }
+  const double end = start + dur;
+  const bool merge_prev = idx > 0 && busy[idx - 1].second >= start - 1e-9;
+  const bool merge_next = idx < busy.size() && busy[idx].first <= end + 1e-9;
+  if (merge_prev && merge_next) {
+    busy[idx - 1].second =
+        std::max(busy[idx - 1].second, std::max(end, busy[idx].second));
+    busy.erase(busy.begin() + static_cast<std::ptrdiff_t>(idx));
+  } else if (merge_prev) {
+    busy[idx - 1].second = std::max(busy[idx - 1].second, end);
+  } else if (merge_next) {
+    busy[idx].first = std::min(busy[idx].first, start);
+    busy[idx].second = std::max(busy[idx].second, end);
+  } else {
+    busy.insert(busy.begin() + static_cast<std::ptrdiff_t>(idx), {start, end});
+  }
+  return static_cast<std::uint64_t>(std::ceil(start - 1e-9)) + stream(0);
 }
 
 void InstructionFetch::ensure_sm(std::uint32_t sm) {
@@ -60,10 +103,14 @@ void InstructionFetch::settle(Sm& s, std::uint64_t now) {
       // sequential prefetch arrival: parks in the staging set
       // (L1-resident); enters the L0 only when demanded
       s.staged.insert(line);
+      s.launch_only.erase(line);
     } else if (!it->second.prefetch_only) {
       // demand fetch (or a sequential line claimed by a demand):
       // lands in its L0
       l0(s, it->second.smsp, line).insert(line);
+      s.launch_only.erase(line);
+    } else if (cfg_.launch_stream > 0.0 && !s.l1.has(line)) {
+      s.launch_only.insert(line);
     }
     // launch prefetch stays L1 + l2code; every filled line is also
     // L1/l2code-resident
@@ -84,13 +131,28 @@ void InstructionFetch::launch_prefetch(std::uint32_t sm,
   (void)channel;
   const std::uint64_t first = code_addr / cfg_.line_bytes;
   // launch prefetch: line j arrives at entry + (j+1)*stream_l1 as
-  // prefetch_only and does NOT advance any channel's last_arrival
+  // prefetch_only and does NOT advance any channel's last_arrival;
+  // with launch_first_line (kernel_boundary K3) the first line pays
+  // the measured cold latency and the chain streams from that arrival
   const std::uint64_t n = cfg_.launch_prefetch / cfg_.line_bytes;
   for (std::uint64_t j = 0; j < n; ++j) {
     const std::uint64_t line = first + j;
     if (s.inflight.count(line) || s.l2code.count(line)) continue;
-    s.inflight.emplace(line, Inflight{
-        now + (j + 1) * cfg_.stream_l1, true, false, smsp});
+    const std::uint64_t step =
+        cfg_.launch_stream > 0.0
+            ? static_cast<std::uint64_t>(
+                  std::llround((cfg_.launch_first_line ? j : (j + 1)) *
+                               cfg_.launch_stream))
+            : (cfg_.launch_first_line ? j : (j + 1)) * cfg_.stream_l1;
+    const std::uint64_t arrival =
+        cfg_.launch_first_line ? now + cfg_.launch_first_line + step
+                               : now + step;
+    s.inflight.emplace(line, Inflight{arrival, true, false, smsp});
+    if (j == 0) {
+      s.launch_head_arrival = arrival;
+      s.launch_head_line = line;
+      s.has_launch_head = true;
+    }
   }
 }
 
@@ -107,7 +169,10 @@ std::uint64_t InstructionFetch::ready(std::uint32_t sm,
   const std::uint32_t ch = channel % cfg_.parallelism;
   if (warps_.size() <= warp) warps_.resize(std::size_t(warp) + 1);
   auto& wf = warps_[warp];
-  // (stream base / demand times were recorded but never read)
+  const std::int64_t prev_front = wf.front;
+  const bool is_jump =
+      prev_front >= 0 && line != static_cast<std::uint64_t>(prev_front) &&
+      line != static_cast<std::uint64_t>(prev_front) + 1;
   wf.front = static_cast<std::int64_t>(line);
   if (l0(s, smsp, line).has(line)) {
     l0(s, smsp, line).touch(line);
@@ -140,18 +205,75 @@ std::uint64_t InstructionFetch::ready(std::uint32_t sm,
   if (level == 0) ++l1_lines;
   else if (level == 1) ++l2_lines;
   else ++cold_lines;
-  // demand miss: the line pays its level's stream slot on the channel
-  std::uint64_t arrival =
-      std::max(now, s.last_arrival[level][ch]) + stream(level);
-  if (pv0 != nullptr && pv0->arrival <= arrival) {
-    // the launch-prefetch chain gets there first: take its arrival and
-    // land the line in the L0 without spending a channel slot
-    arrival = pv0->arrival;
-    it->second = Inflight{arrival, false, false, smsp};
-  } else {
-    s.last_arrival[level][ch] = arrival;
-    s.inflight[line] = Inflight{arrival, false, false, smsp};
+  std::uint32_t eff_ch = ch;
+  if (is_jump && prev_front >= 0) {
+    auto cit = s.line_ch.find(static_cast<std::uint64_t>(prev_front));
+    if (cit != s.line_ch.end() && cit->second.busy_until > now &&
+        s.last_arrival[level][cit->second.ch] > now)
+      eff_ch = cit->second.ch;
   }
+  const bool use_gcc_fetch =
+      cfg_.launch_stream > 0.0 || cfg_.gcc_cycles_per_line > 0.0;
+  const bool is_launch_head =
+      use_gcc_fetch && s.has_launch_head && line == s.launch_head_line &&
+      pv0 != nullptr && pv0->prefetch_only &&
+      pv0->arrival == s.launch_head_arrival;
+  std::uint64_t arrival = 0;
+  bool wait_launch = false;
+  if (is_launch_head) {
+    arrival = std::max(now, s.launch_head_arrival);
+    it->second = Inflight{arrival, false, false, smsp};
+    s.launch_only.erase(line);
+  } else {
+    // demand miss: wait at least for GCC launch-stream arrival when
+    // hitting an inflight launch_prefetch line (if launch_stream > 0),
+    // then pay stream latency and per-GPC GCC port time without
+    // poisoning SM-shared channel state on future launch-stream waits.
+    wait_launch = cfg_.launch_stream > 0.0 && pv0 != nullptr &&
+                  pv0->prefetch_only && pv0->arrival > now;
+    std::uint64_t req_t = wait_launch ? pv0->arrival : now;
+    if (cfg_.launch_first_line && req_t < s.launch_head_arrival)
+      req_t = s.launch_head_arrival;
+    arrival = (wait_launch ? req_t
+                           : std::max(req_t, s.last_arrival[level][eff_ch])) +
+              stream(level);
+    // fetch_jump v1 (6A-B): a non-sequential jump into a launch-window
+    // line settled only via GCC (or still inflight) pays at least the L2
+    // cadence (not an L1 slot) unless the launch chain already arrives sooner.
+    const bool is_far_jump =
+        prev_front >= 0 &&
+        (line < static_cast<std::uint64_t>(prev_front) ||
+         line > static_cast<std::uint64_t>(prev_front) + 2);
+    const bool launch_unclaimed =
+        (pv0 != nullptr && !s.l1.has(line)) ||
+        (cfg_.launch_stream > 0.0 && s.launch_only.count(line) > 0);
+    const bool jump_triggers_l2 =
+        cfg_.launch_stream > 0.0 ? is_far_jump : is_jump;
+    if (jump_triggers_l2 && launch_unclaimed && stream(1) > 0)
+      arrival = std::max(arrival, now + stream(1));
+    // K3: until the launch chain's head line lands, no demand on this
+    // SM can arrive earlier; the chain's later lines keep the original
+    // "chain first wins" comparison when launch_stream == 0.
+    if (cfg_.launch_first_line && arrival < s.launch_head_arrival)
+      arrival = s.launch_head_arrival;
+    if (cfg_.gcc_cycles_per_line > 0.0)
+      arrival = std::max(arrival, reserve_gcc(sm, req_t, now));
+    if (cfg_.launch_stream == 0.0 && pv0 != nullptr &&
+        pv0->arrival <= arrival) {
+      // the launch-prefetch chain gets there first: take its arrival
+      // and land the line in the L0 without spending a channel slot
+      arrival = pv0->arrival;
+      it->second = Inflight{arrival, false, false, smsp};
+    } else {
+      if (!wait_launch) {
+        s.last_arrival[level][eff_ch] =
+            std::max(s.last_arrival[level][eff_ch], arrival);
+      }
+      s.inflight[line] = Inflight{arrival, false, false, smsp};
+      s.launch_only.erase(line);
+    }
+  }
+  std::vector<std::uint64_t> burst_lines{line};
   // sequential prefetch: subsequent lines at their own stream level,
   // skipping lines already in L0/staged or claimed by a demand;
   // arrivals park in `staged`, not the L0
@@ -164,18 +286,34 @@ std::uint64_t InstructionFetch::ready(std::uint32_t sm,
     const Inflight* pv =
         pit != s.inflight.end() ? &pit->second : nullptr;
     const int lv = level_of(pl, pv);
-    const std::uint64_t a = prev + stream(lv);
-    if (pv != nullptr && pv->arrival <= a) {
+    const bool pl_future_launch = cfg_.launch_stream > 0.0 && pv != nullptr &&
+                                  pv->prefetch_only && pv->arrival > now;
+    std::uint64_t pl_req_t = pl_future_launch ? pv->arrival : now;
+    if (cfg_.launch_first_line && pl_req_t < s.launch_head_arrival)
+      pl_req_t = s.launch_head_arrival;
+    const bool pl_wait_launch = wait_launch || pl_future_launch;
+    const std::uint64_t pl_avail = std::max(pl_req_t, prev);
+    std::uint64_t a = pl_avail + stream(lv);
+    if (cfg_.gcc_cycles_per_line > 0.0)
+      a = std::max(a, reserve_gcc(sm, pl_avail, now));
+    if (cfg_.launch_stream == 0.0 && pv != nullptr && pv->arrival <= a) {
       // the launch chain beats the slot: mark it sequential so its
       // arrival parks in staged instead of the L0
       pit->second = Inflight{pv->arrival, false, true, smsp};
+      burst_lines.push_back(pl);
       prev = pv->arrival;
       continue;
     }
     s.inflight[pl] = Inflight{a, false, true, smsp};
-    s.last_arrival[lv][ch] = std::max(s.last_arrival[lv][ch], a);
+    s.launch_only.erase(pl);
+    if (!pl_wait_launch) {
+      s.last_arrival[lv][eff_ch] = std::max(s.last_arrival[lv][eff_ch], a);
+    }
+    burst_lines.push_back(pl);
     prev = a;
   }
+  for (const std::uint64_t bl : burst_lines)
+    s.line_ch[bl] = Sm::LineStream{eff_ch, prev};
   return arrival;
 }
 

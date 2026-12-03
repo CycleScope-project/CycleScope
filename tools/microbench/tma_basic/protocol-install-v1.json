@@ -1,0 +1,198 @@
+{
+  "schema": "cyclescope.microbench-protocol.v1",
+  "name": "tma_basic_stage5_install_v1",
+  "version": 1,
+  "frozen_before_install": true,
+  "date": "2026-12-01",
+  "kind": "install",
+  "devices": [
+    "h100",
+    "b300"
+  ],
+  "sources_of_truth": [
+    "$CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/stage5/survey/readings-h100.txt",
+    "$CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/stage5/survey/readings-b300.txt",
+    "$CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/stage5/diag-stepc/"
+  ],
+  "transparency_note": "All leaf values and small-kernel per-PC x class verification criteria below are derived directly from the completed Stage 5 small-kernel survey readings on H100 and B300 (zero parameters fitted or tuned on full-GPU suite cases).",
+  "installs": {
+    "L1_tma_load_completion": {
+      "leaf": "configs/mechanism_tree/{hopper,blackwell}/leaves/storage.tma.completion.json",
+      "node": "storage.tma.completion.root/operation_class=UTMALDG/tma_form=tile/destination_count=0-1",
+      "field": "cycles",
+      "model_kind": "linear (axis: transfer_bytes)",
+      "hopper_points": [
+        [
+          256,
+          290.3
+        ],
+        [
+          8192,
+          388.3
+        ],
+        [
+          16384,
+          496.154296875
+        ]
+      ],
+      "blackwell_points": [
+        [
+          256,
+          312.9
+        ],
+        [
+          8192,
+          387.4
+        ],
+        [
+          16384,
+          466.076171875
+        ]
+      ],
+      "small_kernel_check": {
+        "cells": [
+          "mb-tma-t.ld.k1.b256",
+          "mb-tma-t.ld.k1.b8k"
+        ],
+        "pc_role": "BRA behind SYNCS.PHASECHK try-wait loop",
+        "class": "long_scoreboard",
+        "expected": "Moves monotonically closer to HW 290.3/388.3 (H100) and 312.9/387.4 (B300) from prior flat 755.4/755.6 and 647.2/647.2."
+      }
+    },
+    "C1_cp_async_completion": {
+      "leaf": "configs/mechanism_tree/{hopper,blackwell}/leaves/storage.ldgsts.completion.json",
+      "node": "storage.ldgsts.completion.root",
+      "field": "cycles",
+      "model_kind": "linear (axis: copies_per_group)",
+      "hopper_points": [
+        [
+          1,
+          302.0
+        ],
+        [
+          4,
+          363.0
+        ],
+        [
+          8,
+          558.0
+        ],
+        [
+          16,
+          903.0
+        ],
+        [
+          32,
+          1425.5270833333334
+        ]
+      ],
+      "blackwell_points": [
+        [
+          1,
+          302.0
+        ],
+        [
+          4,
+          357.0
+        ],
+        [
+          8,
+          537.0
+        ],
+        [
+          16,
+          784.0
+        ],
+        [
+          32,
+          1419.75
+        ]
+      ],
+      "small_kernel_check": {
+        "cells": [
+          "mb-tma-c.k1",
+          "mb-tma-c.k4",
+          "mb-tma-c.k8",
+          "mb-tma-c.k16"
+        ],
+        "pc_role": "LDS consuming copied shared line behind DEPBAR.FIFO",
+        "class": "long_scoreboard",
+        "expected": "Monotonic increase with k matching HW 302/363/558/903 (H100) and 302/357/537/784 (B300) without the prior non-monotonic k=1 inversion."
+      }
+    },
+    "K1_bw_bank0_demand_fetch": {
+      "leaf": "configs/mechanism_tree/blackwell/leaves/memory.constant_cache.json",
+      "node": "memory.constant_cache.root",
+      "fields": {
+        "bank0_block_fetch_cycles": 317.0,
+        "bank0_preload_code_bytes": 2048
+      },
+      "derivation": "317.0 = mean extra short_scoreboard on 0x0020 LOP3.LUT across B300 Group K head.t512 probes (373.7, 402.7, 426.9, 427.4) minus small-kernel/prior baseline (~90-116). Mirrors Hopper k1 (76fd6d51) gate threshold 2048 B.",
+      "small_kernel_check": {
+        "cells": [
+          "mb-wi-k.u0.head.t512",
+          "mb-wi-k.u0.p8.head.t512",
+          "mb-wi-k.v0.p8.head.t512",
+          "mb-wi-k.vu.p8.head.t512"
+        ],
+        "pc_role": "First bank-0 LDCU reader (0x0020 LOP3.LUT)",
+        "class": "short_scoreboard",
+        "note": "No effect while Simulator::load_setup() uses dynamic job_.code span (512 B on Group K padding probes); verified separately against static span follow-up."
+      }
+    },
+    "S1_C2_async_scoreboard_barriers": {
+      "engine_file": "cpp/core/simulator.cpp (Simulator::on_semantic_issue)",
+      "mechanism": [
+        "kSemaBulkGroupIssue (UTMASTG): if t.scoreboard_read != 0xFF && t.scoreboard_read < NO_BARRIER && completion > now_, raise_barrier(w, t.scoreboard_read, completion, /*is_read=*/true).",
+        "kSemaAsyncCopyIssue (LDGSTS): if t.scoreboard_write != 0xFF && t.scoreboard_write < NO_BARRIER && completion > now_, raise_barrier(w, t.scoreboard_write, completion, /*is_read=*/false)."
+      ],
+      "small_kernel_check": [
+        {
+          "cells": [
+            "mb-tma-t.st.b1k.m2.alu4",
+            "mb-tma-t.st.b8k.m2.alu4"
+          ],
+          "pc_role": "2nd loop STS overwriting shared buffer (sbr=1, waitm=0x02)",
+          "class": "long_scoreboard (barrier:UTMASTG)",
+          "expected": "Rises from 1.0 toward HW 301-357 / 2448.8 (H100) and 259-297 / 1676.3 (B300)."
+        },
+        {
+          "cells": [
+            "mb-tma-c.k8.upd",
+            "mb-tma-c.k16.upd"
+          ],
+          "pc_role": "IADD3 rewriting LDGSTS address register (LDGSTS sbw=0, IADD3 waitm=0x03)",
+          "class": "long_scoreboard (barrier:LDGSTS)",
+          "expected": "Rises from 0 toward HW 321-343 (H100) and 330-357 (B300) on the consumer wait."
+        }
+      ]
+    }
+  },
+  "addendum_5a4_to_5b": {
+    "date": "2026-12-01",
+    "reason": "Isolate clean Stage 5 baseline (5b: L1 + anchored C1 + C2) by reverting S1 and K1-BW after 5a4 full-GPU counterexamples.",
+    "findings": [
+      {
+        "item": "S1_unconditional_bulk_group_read_barrier",
+        "decision": "Reverted in 5b pending bounded TMA store queue in 5d.",
+        "counterexamples": [
+          "kSemaBulkGroupIssue is shared with UTMAREDG and UBLKCP, where holding sbr until completion broke DGF-KG-BF16-TN-R05 (0x4310 BSYNC barrier:UTMAREDG:read hw=159.9 vs 5a4=4029.3) and flashmla_dense_decode_fp16_q1_03 (BRA barrier:UBLKCP:dram:read = 5.2M cyc).",
+          "UTMASTG sbr releases immediately while the TMA store queue has free slots: hp/cublas_bf16_big_square_01 UIADD3 hw=0.0 vs 5a4=840.7/853.2; bw/FIF-GRP-MSK-NVF4-R05 LDTM after 1st/2nd UTMASTG hw=0.0 vs 5a4=1251.6/1243.4 while 3rd/4th UTMASTG hw=340.4/214.9."
+        ]
+      },
+      {
+        "item": "K1_bw_bank0_demand_fetch",
+        "decision": "Reverted in 5b.",
+        "counterexamples": [
+          "Already falsified in B300 Group K head.t512 where blocks 3-4 paid 0 extra (only block 2 paid +317) and t16/t64 paid +84/+143.",
+          "Charging +317 per 256 B block at threshold 2048 B pushed B300 outside short_scoreboard from balanced -0.00081 (98 above / 81 below) to +0.01288 (276 above / 27 below)."
+        ]
+      },
+      {
+        "item": "C1_cp_async_completion_anchor",
+        "decision": "Anchored on open_first_issue using 0-based copies_per_group (x = k - 1).",
+        "derivation": "segment_builder.py increments flow.cpasync_count after template resolution so the k-th LDGSTS carries copies_per_group = k - 1 (0, 3, 7, 15, 31). simulator.cpp anchors completion at open_first_issue + cycles, so cycles = pre_span(k) + hw_LDS_wait(k) from readings-{h100,b300}.txt: H100 x=0/3/7/15 -> 309.7/381.6/592.5/969.8 (7.7+302.0, 18.8+362.8, 34.7+557.8, 66.8+903.0); B300 x=0/3/7/15 -> 309.0/376.9/572.9/851.7 (7.3+301.7, 19.8+357.1, 36.1+536.8, 67.7+784.0)."
+      }
+    ]
+  }
+}

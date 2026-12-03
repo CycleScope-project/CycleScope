@@ -4,10 +4,10 @@
    "cycles": {
     "model": {
      "kind": "constant",
-     "value": 3.6
+     "value": 0.0
     },
     "sources": [
-     "shared.h100.store_step.experimental"
+     "membar_fence_drain.h100.v1"
     ]
    },
    "enabled": {
@@ -16,7 +16,16 @@
      "value": 1
     },
     "sources": [
-     "shared.h100.store_step.experimental"
+     "membar_fence_drain.h100.v1"
+    ]
+   },
+   "service_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 1.0
+    },
+    "sources": [
+     "membar_fence_drain.h100.v1"
     ]
    }
   },

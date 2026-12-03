@@ -1,5 +1,5 @@
 {
- "doc": "A CTA memory barrier (MEMBAR.ALL.CTA) or a proxy fence (FENCE.VIEW.ASYNC.S) issued while its CTA has synchronous shared stores accepted since the CTA's previous proxy fence starts when their acceptance ends. The memory barrier then takes its own service latency; the proxy fence takes its own service latency plus `cycles` (plus written bytes / `drain_bytes_per_cycle` when that field is set) and clears the CTA's record. Both hold the issuing warp until then; with nothing written neither is affected.",
+ "doc": "Per-warp SMEM drain for MEMBAR.ALL.CTA (starts at the issuing warp's dirty synchronous shared store completion end plus its service result latency) and CTA-wide self-expiring SMEM drain + SM completion serialization (`service_interval_cycles`) for FENCE.VIEW.ASYNC.S (starts at max(sm_serial_start, cta_dirty_until), plus its service result latency + `cycles` + optional byte drain / `drain_bytes_per_cycle`, never clearing the CTA frontier so sibling warps in the CTA still observe remaining in-flight stores).",
  "program": {
   "event": "issue",
   "operation_classes": [
@@ -22,6 +22,9 @@
    "kind": "constant"
   },
   "drain_bytes_per_cycle": {
+   "kind": "constant"
+  },
+  "service_interval_cycles": {
    "kind": "constant"
   }
  }

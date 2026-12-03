@@ -30,8 +30,8 @@ architecture, all `ok`:
 
 | device | cases | MAPE | P90 absolute error | median sim/hw |
 |---|---|---|---|---|
-| H100 | 500 | 7.93 % | 17.2 % | 0.947 |
-| B300 | 500 | 7.64 % | 14.8 % | 0.952 |
+| H100 | 500 | 6.74 % | 15.7 % | 0.961 |
+| B300 | 500 | 7.11 % | 14.0 % | 0.957 |
 
 ## 3. What else was checked
 
@@ -60,7 +60,8 @@ match the baseline captures, with two exceptions:
 - CuTe-DSL tensor-map tail bytes carry host-resident data that is not
   decoded; they differ between captures.
 
-Simulated cycles of the re-captures versus baseline: B300 had the
+Simulated cycles of the re-captures versus baseline (measured with
+release `v0.1.0`, not repeated since): B300 had the
 baseline CTA→SM placement in 20 of 20 cases and stayed within 3 %
 (largest 2.46 %). H100 had it in 4 of 20; the other 16 placed
 differently and ranged up to 4.26 % (`fa3_fwd_hdim_small_08` — two

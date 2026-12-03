@@ -1,0 +1,163 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "read_stage_queue",
+ "version": 2,
+ "frozen_before_gpu": true,
+ "date": "2026-11-25 (machine clock)",
+ "devices": [
+  "h100",
+  "b300"
+ ],
+ "supersedes": "the candidates of version 1 (protocol.json: M0-M3, P0-P3; all rejected by their cells, addendum 1). The cells, readers and criteria J1-J5 of version 1 stay.",
+ "kind": "one candidate for the path between the issue and the execution unit (S1-S4: the pipe in front of the read stage does not compress; X1-X3: how a MUFU enters its unit), composed AFTER the readings of version 1 and therefore judged first on cells whose data have not been seen; one open clause (X4) and one open observation (what stands behind a wide multiply) as surveys. One warp per SM throughout.",
+ "mechanisms": [
+  "register_file.operand_read (installed: operand_ports v4, collector 4: P1 ports, P2'' read stage, P3'' six entries, P5 stall count from the read stage)",
+  "instruction.service (IMAD.WIDE / IMAD.HI micro-ops; MUFU unit entry; unit start intervals)"
+ ],
+ "scope": "As version 1: frames a / a103 / q of the sync_basic chain with one warp per SM; no multi-warp cell is a criterion and the scheduler is not touched. The candidate is nevertheless a rule of the SMSP (below, `multi-warp`), so the other small cells (J4) and the full GPU see it.",
+ "data_seen_before_freezing": [
+  "Everything listed in version 1 and its addendum 1: the 26 (H100) / 34 (B300) cells of version 1 per pc in both passes and the op4 replay; operand_basic (18 one-warp cells per device), sched_basic a.imadwide.n8, a.ffma2.n8, a.fadd2.n8, a.ffma3.n16, a.ffmachain.n16, queue_basic q.mufu.e4, dispatch_basic q.mufu.e3 / e6 / e4.gnop / e4.gfmul / e4.gimad / e4.p1-p3.",
+  "The toy of the candidate (toy_pipe.py, program = the cell's SASS with the stall counts of its control words) against those cells, per loop pc (J1 with one pc allowed, class sums of J2, loop total): H100 operand_basic 18 of 18, version 1's a cells 13 of 14 (not a.mix.imadwide_fmul.n8), its q cells 12 of 12, the nine older one-warp MUFU cells 9 of 9, a.imadwide.n8 / a.ffma3.n16 / a.ffmachain.n16; B300 the same cells except: every FFMA2 cell with three source pairs (a.ffma2.n1, .n2, .n4, .n1.s1, .n4.s1, a.ffma2.n8: the first instruction's held cycle at 5, below X4), a.mix.ffma2_fmul.n8, a.mix.imadwide_fmul.n8, and the frame's ISETP (a cycle of short_scoreboard on B300 that the engine has and the toy has not). The toy with pipe=six (the installed queue) holds on 7 of the 26 H100 cells of version 1.",
+  "No data of any cell listed under `cells` below. No full-GPU replay beyond compare/op4."
+ ],
+ "candidate": {
+  "S1 (pipe)": "Between the issue and the read stage an instruction passes read_latency = 5 places, one per cycle. The places do not compress: in a cycle in which the micro-op at the end of the pipe cannot enter the read stage (S2, S4, X2) nothing in the pipe advances and the SMSP issues nothing (a stalled cycle). An instruction without unserved register reads passes the stage without entering it (it waits only behind something that waits). This replaces P3'' (six entries): a continuous run of instructions with reads behaves the same (the seventh is held when the first stays at the stage); a run with gaps, with NOPs or with a unit interval is held at once.",
+  "S2 (stage)": "Ports as P1 (one read per cycle per parity bank, in issue order, the banks independent; the serving rule and the count of unserved reads unchanged). A micro-op occupies the stage c cycles, c = the reads of its fuller bank (at least 1), ending when its last read completes; it enters in cycle t iff the reads of each of its banks can finish by t + c. (For one bank: the port is free at t. For two: the fuller bank's port is free at t and the other bank may start up to c minus its reads later.) This replaces P2''.",
+  "S3 (clocks)": "A stalled cycle does not count toward the stall count of a warp's last instruction nor toward a unit's start interval at the issue. A warp that cannot issue in a stalled cycle is booked: the stall floor (wait) while its stall count runs, the unit (math_pipe_throttle) while its instruction's unit interval runs, operand_collector (dispatch_stall) otherwise. This replaces P5 (the stall count from the read stage).",
+  "S4 (wide multiply)": "IMAD.WIDE and IMAD.HI are two micro-ops of the multiplier unit that reach the stage together: the first reads the multiplicands and the low register of the addend pair, the second the multiplicands and the high register. Two micro-ops of that unit enter the stage at least its start interval (2 cycles) apart, so the second waits two cycles behind the first (the held cycles 5 and 6 behind a lone IMAD.WIDE).",
+  "X1 (MUFU unit)": "A MUFU that reaches the read stage starts in its unit at once if the unit can start one, else it waits beside the stage (it does not hold the pipe) and starts when the unit can. Starts are start_interval apart (the installed unit leaf: H100 8, B300 4 cycles). No further MUFU is issued while admit_count (H100 2, B300 3) MUFU are between their issue and residence cycles (H100 8, B300 6) after their start (mio_throttle on the waiting MUFU). This replaces the unit time taken at the issue.",
+  "X2 (dispatch slot)": "Each start takes one dispatch slot of the FMA unit: direct_offset = 2 cycles after a start from the stage, parked_offset (H100 1, B300 2) cycles after a start from waiting. A micro-op of the FMA unit (FADD, FMUL, FFMA, FMNMX, ...) that is due at the stage in that cycle enters a cycle later (a stalled cycle by S1); other instructions and an empty stage are not affected.",
+  "X3 (dropped slot)": "The slot of a start from the stage is dropped when another MUFU is waiting for the unit in that cycle.",
+  "X4 (open; three reads on the even port)": "Seen: the first FFMA of a.ffmas.32_36_40.n16 and the first FFMA2 with three source pairs hold the issue in cycle 5 and stay at the stage a cycle longer; three odd reads (R3, R35, R19 / R3, R7, R11; FFMA and IMAD) do not; a.ffmachain.n16 (FFMA R10, R10, R40, R20 at stall 4) shows one such cycle after its first instruction only. Candidates: X4-0 nothing (S as it is); X4-e a micro-op with three reads on the even port whose port stood idle waits one cycle before its first read; X4-any the same for either port, the odd cells seen being an effect of R3; X4-d it is the destination's bank (FFMA R10 with even sources). Survey cells below; a clause is written only if one statement covers them on both devices.",
+  "multi-warp": "The pipe, the ports, the stalled cycles and the MUFU unit belong to the SMSP: all its warps' instructions pass in issue order, a stalled cycle holds every warp of the SMSP, and S3 applies to every warp's stall count and every SMSP-scope unit interval."
+ },
+ "device constants read off version 1's cells (measured; sources named)": {
+  "start_interval (existing leaf)": "H100 8 (q.mufu.b3 / b4: holds at 22, 30), B300 4 (q.mufu.b3: 11, 15; b4: 19)",
+  "admit_count / residence": "H100 2 / 8 (b3: third MUFU at 13 = first start 5 + 8; b4: fourth at 21), B300 3 / 6 (b3: three issue at once; b4: fourth at 11 = first start 5 + 6)",
+  "direct_offset": "2 on both (q.mufu.m1: held at 7 = stage 5 + 2; d8, d12)",
+  "parked_offset": "H100 1 (d1, d2, d3, d5: held at 14 = start 13 + 1), B300 2 (d1, d2: 11 = start 9 + 2)"
+ },
+ "cells (none measured before this freeze; fillers behind the run are stall-1 NOPs in the .s1 / .fadd* / .fmul cells, stall-4 otherwise)": {
+  "core of S (frame a, both devices)": {
+   "a.ffmas.3_35_19.n1.s1": "one FFMA R, R3, R35, R19 (three odd reads)",
+   "a.ffmas.3_35_19.n2.s1": "two of them",
+   "a.ffmas.33_37_41.n16": "sixteen FFMA with three odd reads other than R3",
+   "a.gap.ffmas.3_35_19.n6.s1": "FFMA (three odd reads) and a stall-1 NOP alternating, six of each",
+   "a.imads.3_35_19.n2.s1": "two IMAD R, R3, R35, R19",
+   "a.imadwide.n2.s1": "two IMAD.WIDE in place",
+   "a.imadwide.n1.fadde": "one IMAD.WIDE in place, then twelve FADD R, R40, R40 (one even read)"
+  },
+  "survey X4 (frame a; a103 for FFMA2, sm_103a only)": {
+   "a.ffmas.32_36_40.n1.s1 / .n2.s1": "one / two FFMA with three even reads",
+   "a.ffmas.32_36_40.do.n1.s1": "the same with an odd destination register",
+   "a.ffmas.34_38_42.n16": "sixteen FFMA with three other even reads",
+   "a.imadwide.e.n8": "IMAD.WIDE R, R32, R36, R (first micro-op three even reads)",
+   "a.ffma2.n2.s1, a.ffma2.n1.fadde, a.ffma2.n1.faddo (sm_103a)": "two FFMA2 with three pairs; one followed by FADD with one even / one odd read"
+  },
+  "survey behind a wide multiply (frame a)": {
+   "a.imadwide.n1.faddo": "one IMAD.WIDE in place, then twelve FADD R, R41, R41 (one odd read)",
+   "a.imadwide.n1.fmul": "the same with FMUL R, R3, R3 (the alternation cell's FMUL)"
+  },
+  "core of X (frame q, both devices; FADD R, Rf, Rf in the gaps unless said)": {
+   "q.mufu.d4, .d6, .d7": "two MUFU, in slots 0 and d",
+   "q.mufu.m1.f1, .f2, .f3": "one MUFU in slot 0, stall-1 NOPs in the gaps, one FADD in slot 1 / 2 / 3",
+   "q.mufu.d1.f6, .f8, .f9, .f10": "MUFU in slots 0 and 1, NOPs, one FADD in slot 6 / 8 / 9 / 10"
+  },
+  "not realised": "q.mufu.m1.gffma / .gfmnmx (FFMA / FMNMX in the gaps: the q donors have no such form) and a.imadhi.rr.n8 (IMAD.HI with a register multiplier: no donor form) were planned and dropped before any run."
+ },
+ "predictions (toy_pipe.py; issue cycle per slot from the first producer on, cycle 0 = its issue; [dN] / [mN] / [wN] = cycles the pc is held, by class; n NOP, F FFMA, f FADD, u FMUL, I IMAD, W IMAD.WIDE, P FFMA2, M MUFU)": {
+  "S with X1-X3, both devices": {
+   "a.ffmas.3_35_19.n1.s1": "F0 n1 n2 n3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19",
+   "a.ffmas.3_35_19.n2.s1": "F0 F1 n2 n3 n4 n5 n8[d2] n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21",
+   "a.ffmas.32_36_40.n1.s1": "F0 n1 n2 n3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19",
+   "a.ffmas.32_36_40.n2.s1": "F0 F1 n2 n3 n4 n5 n8[d2] n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21",
+   "a.ffmas.33_37_41.n16": "F0 F1 F2 F3 F4 F5 F8[d2] F11[d2] F14[d2] F17[d2] F20[d2] F23[d2] F26[d2] F29[d2] F32[d2] F35[d2] n38[d2] n50[d2w9] n54[w3] n58[w3]",
+   "a.ffmas.34_38_42.n16": "F0 F1 F2 F3 F4 F5 F8[d2] F11[d2] F14[d2] F17[d2] F20[d2] F23[d2] F26[d2] F29[d2] F32[d2] F35[d2] n38[d2] n50[d2w9] n54[w3] n58[w3]",
+   "a.ffmas.32_36_40.do.n1.s1": "F0 n1 n2 n3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19",
+   "a.gap.ffmas.3_35_19.n6.s1": "F0 n1 F2 n3 F4 n5 F6 n8[d1] F9 n11[d1] F12 n14[d1] n15 n17[d1] n18 n20[d1] n21 n22 n23 n24",
+   "a.imads.3_35_19.n2.s1": "I0 I2[m1] n3 n4 n5 n6 n8[d1] n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21",
+   "a.imadwide.e.n8": "W0 W2[m1] W4[m1] W9[m4] W14[m4] W19[m4] W24[m4] W29[m4] n33[d3] n43[d3w6] n47[w3] n51[w3] n55[w3] n59[w3] n63[w3] n67[w3] n71[w3] n75[w3] n79[w3] n83[w3]",
+   "a.imadwide.n2.s1": "W0 W2[m1] n3 n4 n7[d2] n8 n11[d2] n12 n13 n14 n15 n16 n17 n18 n19 n20 n21 n22 n23 n24",
+   "a.imadwide.n1.fadde": "W0 f1 f2 f3 f4 f7[d2] f8 f9 f10 f11 f12 f13 f14 n15 n16 n17 n18 n19 n20 n21",
+   "a.imadwide.n1.faddo": "W0 f1 f2 f3 f4 f7[d2] f9[d1] f10 f11 f12 f13 f14 f15 n16 n17 n18 n19 n20 n21 n22",
+   "a.imadwide.n1.fmul": "W0 u1 u2 u3 u4 u7[d2] u9[d1] u10 u11 u12 u13 u14 u15 n16 n17 n18 n19 n20 n21 n22",
+   "q.mufu.d6": "M0 f1 f2 f3 f4 f5 M6 f8[d1] f9 f10 f11 f12 f13 f15[d1] f16 f17 f18 f19 f20 f21",
+   "q.mufu.d7": "M0 f1 f2 f3 f4 f5 f6 M8[d1] f9 f10 f11 f12 f13 f14 f16[d1] f17 f18 f19 f20 f21",
+   "q.mufu.m1.f1": "M0 f1 n2 n3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19",
+   "q.mufu.m1.f2": "M0 n1 f2 n3 n4 n5 n6 n8[d1] n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20",
+   "q.mufu.m1.f3": "M0 n1 n2 f3 n4 n5 n6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19",
+   "q.mufu.d1.f8": "M0 M1 n2 n3 n4 n5 n6 n7 f8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19",
+   "q.mufu.d1.f10": "M0 M1 n2 n3 n4 n5 n6 n7 n8 n9 f10 n11 n12 n13 n14 n15 n16 n17 n18 n19"
+  },
+  "S with X1-X3, H100 only (where B300 differs)": {
+   "q.mufu.d4": "M0 f1 f2 f3 M4 f5 f6 f8[d1] f9 f10 f11 f12 f13 f15[d1] f16 f17 f18 f19 f20 f21",
+   "q.mufu.d1.f6": "M0 M1 n2 n3 n4 n5 f6 n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19",
+   "q.mufu.d1.f9": "M0 M1 n2 n3 n4 n5 n6 n7 n8 f9 n10 n11 n12 n13 n15[d1] n16 n17 n18 n19 n20"
+  },
+  "S with X1-X3, B300 (its cells and where it differs)": {
+   "a.ffma2.n2.s1": "P0 P2[m1] n3 n4 n5 n6 n8[d1] n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21",
+   "a.ffma2.n1.fadde": "P0 f1 f2 f3 f4 f5 f8[d2] f9 f10 f11 f12 f13 f14 n15 n16 n17 n18 n19 n20 n21",
+   "a.ffma2.n1.faddo": "P0 f1 f2 f3 f4 f5 f8[d2] f9 f10 f11 f12 f13 f14 n15 n16 n17 n18 n19 n20 n21",
+   "q.mufu.d4": "M0 f1 f2 f3 M4 f5 f6 f8[d1] f9 f10 f11 f13[d1] f14 f15 f16 f17 f18 f19 f20 f21",
+   "q.mufu.d1.f6": "M0 M1 n2 n3 n4 n5 f6 n7 n8 n9 n10 n12[d1] n13 n14 n15 n16 n17 n18 n19 n20",
+   "q.mufu.d1.f9": "M0 M1 n2 n3 n4 n5 n6 n7 n8 f9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19"
+  },
+  "the same cells if X4-e holds (B300 list; H100 identical for its cells)": {
+   "a.ffmas.32_36_40.n1.s1": "F0 n1 n2 n3 n4 n6[d1] n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20",
+   "a.ffmas.32_36_40.n2.s1": "F0 F1 n2 n3 n4 n6[d1] n9[d2] n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21 n22",
+   "a.ffmas.34_38_42.n16": "F0 F1 F2 F3 F4 F6[d1] F9[d2] F12[d2] F15[d2] F18[d2] F21[d2] F24[d2] F27[d2] F30[d2] F33[d2] F36[d2] n39[d2] n51[d2w9] n55[w3] n59[w3]",
+   "a.ffmas.32_36_40.do.n1.s1": "F0 n1 n2 n3 n4 n6[d1] n7 n8 n9 n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20",
+   "a.imadwide.e.n8": "W0 W2[m1] W4[m1] W10[m5] W15[m4] W20[m4] W25[m4] W30[m4] n34[d3] n44[d3w6] n48[w3] n52[w3] n56[w3] n60[w3] n64[w3] n68[w3] n72[w3] n76[w3] n80[w3] n84[w3]",
+   "a.ffma2.n2.s1": "P0 P2[m1] n3 n4 n6[d1] n7 n9[d1] n10 n11 n12 n13 n14 n15 n16 n17 n18 n19 n20 n21 n22",
+   "a.ffma2.n1.fadde": "P0 f1 f2 f3 f4 f6[d1] f9[d2] f10 f11 f12 f13 f14 f15 n16 n17 n18 n19 n20 n21 n22",
+   "a.ffma2.n1.faddo": "P0 f1 f2 f3 f4 f6[d1] f9[d2] f10 f11 f12 f13 f14 f15 n16 n17 n18 n19 n20 n21 n22"
+  },
+  "installed rule (P0)": "read from the replay with build-cb01af22 after the measurement (the toy with pipe=six, clock=wall, wide=one, mufu=0 gives: nothing held in any .s1 cell above, the gap cell 2 apart to the end, IMAD.WIDE 2 apart, no hold behind a MUFU)."
+ },
+ "verdict on the candidate (before the engine)": {
+  "rejecting": "A core cell rejects S (resp. X) on a device when, in both passes, the issue cycle of a producer or of one of the first six fillers differs from the prediction by more than 0.6, or a predicted held pc carries less than 0.5 cycle of the predicted class, or an unpredicted one 0.7 or more of dispatch_stall / math_pipe_throttle / mio_throttle.",
+  "S": "goes to the engine for a device iff at most one of its seven core cells rejects it there (named and described); otherwise S is not installed on that device and the readings are the result.",
+  "X": "goes to the engine for a device iff at most one of its ten core cells rejects it there.",
+  "surveys": "The predictions of S for the survey cells are stated above and compared; they do not count for or against S. If one statement covers the X4 cells on both devices (together with the cells seen) it is written as clause X4 in the addendum, with its rejecting cells named there, BEFORE the engine work, and is judged with S on the replay; otherwise X4 stays out and the cells it concerns are listed as open. The same for the two cells behind a wide multiply."
+ },
+ "install criteria (on the replay with the formal build; J1-J5 as written in version 1)": {
+  "cells of S": "operand_ports O1's 17 one-warp cells per device; version 1's R2 / R3 list; the core cells of S above; the survey cells whose clause is installed.",
+  "cells of X": "version 1's R1 list (12 new and 9 older one-warp MUFU cells) and the ten core cells of X.",
+  "known open cells (seen before this freeze, not counted, reported with their rows)": "a.mix.imadwide_fmul.n8 (both devices) and a.mix.ffma2_fmul.n8 (B300): the candidate serialises the FMUL behind the multiply's second micro-op and holds a cycle early / too often; if X4 is not installed, also the cells whose first instruction has three reads on the even port (a.ffmas.32_36_40.n16 and the FFMA2 three-pair cells a.ffma2.n1, .n2, .n4, .n1.s1, .n4.s1, a.ffma2.n8 with the new FFMA2 cells).",
+  "passes": "S (resp. X) is installed on a device iff J1-J3 hold on all of its counted cells there but at most one (named), J4's list is explained and its mean does not rise on that device, J5 holds, and the operand_ports O1 criterion still passes as written in operand_ports v4. S and X are judged separately and may be installed separately (S first; X needs S).",
+  "full GPU (reported, not a condition)": "as version 1: dispatch_stall, math_pipe_throttle, mio_throttle, wait, not_selected class totals and loop gaps; the (kind, class) rows of FFMA2, FADD2, IMAD, MUFU, FFMA, FMUL, FADD, FMNMX, LDGSTS, HGMMA; the four error levels and MAPE."
+ },
+ "leaves (if installed; evidence measured, source = the cells named)": "register_file.operand_read collector 5 (S1-S3; queue_entries no longer read); instruction.service of the wide-multiply class: two stage micro-ops (S4); MUFU unit: admit_count, residence, direct_offset, parked_offset per device (X1-X3). Fields are added to the schema registry and the generated schema is rebuilt.",
+ "stages": "(1) cells of this version on both devices (gate, value checks, capture, two passes, replay with build-cb01af22). (2) readings and verdict as addendum 1 of this file. (3) engine: S as collector 5, then X; fixtures per clause (one warp): two three-read FFMA + NOPs (held 6, 7), FFMA / NOP alternation, IMAD x 5 with three odd reads (0, 2, 4, 6, 9), IMAD.WIDE lone + stall-1 NOPs (held 5, 6), IMAD.WIDE x 4 (0, 2, 4, 8) and the rr form (0, 2, 4, 8, 13), stall-4 NOP behind a held run (count frozen, booking), MUFU lone (7), two at distance 1 (H100 14 / B300 11), three in a row; the operand_ports fixtures adapted where they name the six entries. Seven gates on a formal build from a clean clone. (4) replay of the 20 sources of manifest-op4 plus both versions' roots; judge. (5) full GPU 500 x 2 (needs 150 GB free on /data; asked before the launch).",
+ "gates": "cmake, build, ctest, pytest, tree build, tree validate --strict, generated schema test.",
+ "not_allowed": "No leaf value or clause from the full GPU; no per-kernel or per-case rule; no change of a prediction, a core list or a criterion after this version's data are read; no multi-warp cell as a criterion; nothing of the scheduler.",
+ "addenda": [
+  {
+   "when": "2026-11-25 (machine clock), stages 1-4: cells measured, verdict, engine, formal build, replay and judge. Verdict: S (S1-S4) survives its core cells on both devices and holds J1-J4 and O1 on the replay; it is selected by the leaves on the task branch. X (X1-X3) is rejected by two core cells per device and is NOT installed. X4 stays open. The full GPU 500 x 2 (stage 5, and with it the full-GPU part of J5 and the full-GPU report) has NOT been run: /data has 79 GB free, 150 GB are needed",
+   "runs": "Clones read-stage-probes-3 (053ca84b) and -4 (35278d64); jobs read-stage-v2-h100-a1 (wrong image: every direct run died in ptx_runner; nothing of it is used), read-stage-v2-h100-a3 (repeat with the usual image, rebuilt; RC 0), read-stage-v2-b300-a1 (RC 0), read-stage-v2-b300-a2 (a.ffmas.30_34_38.n16 alone, root read_stage_queue-v2/b300-30). Roots stall-attribution/read_stage_queue-v2/{h100,b300}. a.ffmas.34_38_42.n16 is an illegal instruction in the direct run on both devices; a.ffmas.30_34_38.n16 was added in its place before any data of either was read (35278d64). Complete (values right, capture, two passes, replay with build-cb01af22): H100 24 cells, B300 26 + 1.",
+   "readings, core of S": "All seven cells on both devices as predicted, pc by pc (toy_pipe.py against the readings: no cell fails): a.ffmas.3_35_19.n1.s1 nothing held; .n2.s1 the NOPs of cycles 6 and 7 held; a.ffmas.33_37_41.n16 as a.ffmas.3_35_19.n16 (six issued, then 3 apart; NOPs behind 3 and 12 after); a.gap.ffmas.3_35_19.n6.s1 FFMA at 0, 2, 4, 6, 9, 12 with the NOPs of cycles 7, 10, 13, 16, 19 held; a.imads.3_35_19.n2.s1 the NOP of cycle 7 held; a.imadwide.n2.s1 the NOPs of cycles 5-6 and 9-10 held; a.imadwide.n1.fadde the FADD of cycles 5-6 held and nothing else. The installed rule (replay with build-cb01af22) holds nothing in any of them and issues the alternation 2 apart.",
+   "readings, behind a wide multiply": "a.imadwide.n1.faddo and .fmul: exactly as .fadde -- the FADD / FMUL of cycles 5 and 6 held, none at 8 (S as frozen predicted one more held cycle at 8: the second micro-op's reads on the odd port in cycles 7-8). One statement covers the two cells and everything seen: the second micro-op's reads follow the first micro-op's reads at once (cycles 6-7 for the in-place form); only its entry waits for the unit. With it the rr form keeps 5 apart (reads 2 + 3 cycles in a row) and the in-place forms 4 apart. This clause is part of S4 as installed (engine and toy, `uop2=early`); it was written after these two cells were read and is judged on the replay with them counted. The alternation cell a.mix.imadwide_fmul.n8 is not repaired by it.",
+   "readings, X4 survey": "Three even reads: a.ffmas.32_36_40.n1.s1 one held cycle at 5 on both devices; .n2.s1 held at 5, 7, 8; .do.n1.s1 (odd destination) as .n1.s1 (so not the destination's bank: X4-d out); a.ffmas.30_34_38.n16 as a.ffmas.32_36_40.n16 (five issued, held 5, then 3 apart: not those three registers). Three odd reads without R3 (a.ffmas.33_37_41.n16): no such cycle (X4-any out, R3 is not the reason). a.imadwide.e.n8 (first micro-op three even reads): 0, 2, 4, 9, 14, ... exactly as S without any X4 (X4-e predicted 10). B300 a.ffma2.n2.s1: held at 5 and 8; a.ffma2.n1.fadde / .faddo: the FADD behind the FFMA2 issues 2 after it (math_pipe_throttle 1), one held cycle at 5 and nothing else (S predicted two held cycles at 6-7). So an FFMA / FFMA2 whose first reads are three on the even port holds the issue in the cycle it reaches the stage and an IMAD.WIDE micro-op with the same reads does not; no single statement covers them: X4 is not written and not installed. Open cells (S-open below).",
+   "readings, core of X": "As predicted on both devices: q.mufu.d4, .d6 (held at 7 and at 14 on H100, 7 and 12 / 14 on B300), .d7 (the second MUFU held at 7; second hold at 15 = a start from the stage), q.mufu.m1.f1, .f3, q.mufu.d1.f8, .f10 (nothing held), q.mufu.d1.f6 on H100, .f9 on B300 (nothing). NOT as predicted: q.mufu.m1.f2 on both devices (one FADD among NOPs, due at the stage in the slot's cycle: predicted the NOP of cycle 7 held; no pc carries dispatch_stall) and q.mufu.d1.f9 on H100 / q.mufu.d1.f6 on B300 (the same behind the waiting MUFU's start). Two of ten core cells reject X on each device: X is not installed. What they show: the cycle a MUFU costs is seen at the issue only when FADDs fill the pipe behind the delayed one; a delayed FADD followed by NOPs holds nothing, so the slot is not a stalled cycle of the pipe in the sense of S1 (the held instruction would have to be one that itself needs the FMA unit). The engine change for X (6d5291f2) was reverted (a4e88f0a) and is not in the build.",
+   "engine and leaves": "collector 5 (88a089e5, c958901e, c75187c7): S1 stalled cycles per SMSP, S2 stage window, S3 stall count and SMSP unit interval without the stalled cycles, S4 two micro-ops (fields stage_micro_ops 17, pair_destination_stage_micro_ops 18). One restriction was made after the first replay with the leaves (root read_stage_queue-r1, not used): the frozen unit interval applies to start intervals of two cycles or more, where it was measured; with H100's fractional FMA interval (1.045) a frozen residual booked 1.5 cycles of unit wait per run on a.ffmas.33_37_41.n16 against 0. Converter: the addend of IMAD.WIDE / IMAD.HI is a pair source (97b57e1b). Leaves (28af5536): collector 5 on both devices; IMAD with a pair destination (IMAD.WIDE) and IMAD.HI two stage micro-ops, IMAD.HI's start interval = IMAD's; source read_stage_queue.<device>.v2 (measured). Fixtures ops_* (one warp).",
+   "gates": "Formal build stall-attribution/build-c75187c7 from the clean clone read-stage-formal at c75187c7 (job read-stage-formal-gates-2): CMAKE_RC=0 BUILD_RC=0 CTEST_RC=0 PYTEST_RC=0 TREEBUILD_RC=0 TREEVAL_RC=0 GENSCHEMA_RC=0; ctest 18 of 18, pytest 538 passed; strict conventions all 0.",
+   "replay and judge (manifest-rsq2: the 20 sources of manifest-op4 plus the two roots of this protocol; replay root read_stage_queue-r2, boards read_stage_queue-sb/{h100,b300}-r2, baseline boards warp_sched-sb/{h100,b300}-op4)": "J5 (probe part): H100 625 replays, B300 639, all issued == completed; the 5 cases per device without a replay are the 4 known mem_basic cases without segment images and the illegal cell. J1-J3 on the counted cells of S (judge.py --rule S): H100 26 of 26, B300 29 of 29 (installed engine on version 1's list: 1 of 18 and 4 of 28). O1 of operand_ports as written: H100 15 of 17 (as op4), B300 17 of 17. J4: H100 570 other cells, mean (pc, class) 0.2532 -> 0.2523, rising by more than 0.05: 4 (sched_basic a.ffma3.n16.w8 0.214 -> 0.495, a.ffma3.n16.w32 0.315 -> 0.385, operand_basic a.ffmas.3_41_22.n16.w32 0.333 -> 0.391, a.ffmalane.n16.w32 0.294 -> 0.346), falling 6; B300 574 cells, 0.2446 -> 0.2431, rising 4 (sched_basic a.ffma3.n16.w8 0.312 -> 0.437, a.fadd2.n8.w16 0.207 -> 0.266, operand_basic a.ffmalane.n16.w32 0.258 -> 0.383, queue_basic q.stg.e6.w16 0.759 -> 0.842 with the cycle ratio 1.066 -> 1.287), falling 7. Seven of the eight rising cells are several warps running the producer forms on one SMSP (the family of operand_ports O2: which warp's instruction stands in the pipe when it stalls); their cycle ratios move by 0.02-0.06. q.stg.e6.w16 on B300 (16 warps of global stores, cycles + 21 %) is NOT explained yet: the list of J4 is therefore not fully explained and this is stated as an open item of the install. Known open cells (judge.py --rule S-open, reported, not counted): H100 1 of 7 hold, B300 2 of 16 (a.imadwide.e.n8 on both, a.ffma2.n2 on B300; the others miss the held cycle at 5 or are the alternation cells). X's list on this replay (MUFU unit unchanged): H100 4 of 31, B300 7 of 31.",
+   "state": "S is on the task branch (leaves 28af5536, build c75187c7) with J1-J3, O1 and J4's mean holding on both devices; open before it can be called installed by this protocol: the full GPU 500 x 2 (J5 and the report) and the explanation of q.stg.e6.w16 on B300. X and X4 are not installed; their cells and what they show are above."
+  },
+  {
+   "when": "2026-11-26 (machine clock), stage 5: full GPU 500 x 2 with build-c75187c7 (clone read-stage-formal, 16 pods read-stage-full-{hp,bw}-{0..7}, all <name>_RC=0; root stall-attribution/full-rsq2, compare stall-attribution/compare/rsq2; baseline full-op4 / compare/op4). J5 holds; the full-GPU numbers are reported as they are: cycles a little closer on both devices, the dispatch_stall gap of H100 hardly closed, FFMA2's dispatch_stall on B300 further from hardware than before",
+   "J5": "H100 500 of 500 and B300 500 of 500 cases ok (issued == completed, no deadlock).",
+   "cycles (accuracy.py, against full-op4)": "H100 MAPE 10.65 -> 10.35 %, P90 20.6 -> 19.8 %, median replay / hardware 0.910 -> 0.911, above 20 %: 53 -> 48, closer 327, farther 173. B300 MAPE 9.74 -> 9.36 %, P90 18.1 -> 18.0 %, median 0.919 -> 0.921, above 20 %: 32 -> 32, closer 324, farther 144. The target (MAPE below 5 %, P90 below 10 %) is far on both.",
+   "error levels (mean over 500, op4 -> this build)": "H100: attribution 0.3026 -> 0.3021, shape 0.1451 -> 0.1441, per pc 0.5713 -> 0.5698, site 0.2462 -> 0.2446, class 0.2839 -> 0.2834, (kind, class) 0.4715 -> 0.4712, (pc, class) 0.6816 -> 0.6817. B300: attribution 0.2801 -> 0.2854 (worse), shape 0.1169 -> 0.1194 (worse), per pc 0.6278 -> 0.6216, site 0.2468 -> 0.2456, class 0.2434 -> 0.2486 (worse), (kind, class) 0.4659 -> 0.4709 (worse), (pc, class) 0.7286 -> 0.7282.",
+   "classes (points of residency; class totals hardware / replay op4 -> this build, and the loop gap)": "H100: dispatch_stall 2.51 / 0.92 -> 1.11 (loop gap -1.47 -> -1.37); math_pipe_throttle 1.54 / 2.46 -> 2.64 (+0.74 -> +0.86); mio_throttle 2.81 / 1.75 -> 1.95 (-0.82 -> -0.64); wait 11.50 / 9.67 -> 9.68 (-1.41 -> -1.41); not_selected loop gap +0.76 -> +0.68. B300: dispatch_stall 0.61 / 0.45 -> 0.78 (-0.09 -> +0.17: now too much); math_pipe_throttle 1.23 / 2.67 -> 2.96 (+1.24 -> +1.50); mio_throttle 1.23 / 0.74 -> 0.81; wait 11.11 / 7.15 -> 6.72 (-2.73 -> -3.15: further); not_selected +1.20 -> +1.22.",
+   "by the held instruction's kind (hardware / replay op4 -> this build)": "H100 dispatch_stall: FFMA 0.37 / 0.28 -> 0.26, FMUL 0.23 / 0.12 -> 0.12, FMNMX 0.21 / 0.04 -> 0.06, FADD 0.18 / 0.05 -> 0.05, MUFU 0.17 / 0.04 -> 0.05, HGMMA 0.13 / 0.02 -> 0.02, IMAD 0.12 / 0.02 -> 0.05, LDGSTS 0.07 / 0.00 -> 0.01; math_pipe_throttle: IMAD 0.24 / 0.27 -> 0.29, FMNMX 0.22 / 0.22 -> 0.26. B300 dispatch_stall: FFMA2 0.02 / 0.14 -> 0.21, FADD2 0.03 / 0.01 -> 0.06, IMAD 0.03 / 0.01 -> 0.04, MUFU 0.06 / 0.02 -> 0.04; math_pipe_throttle: FFMA2 0.11 / 0.28 -> 0.35, FADD2 0.07 / 0.25 -> 0.30, IMAD 0.12 / 0.17 -> 0.17.",
+   "what this says (inference, not measured)": "The one-warp shapes S fixes carry little of the H100 gap: 1.4 of the 1.6 missing points of dispatch_stall are still missing, on the float instructions and behind MUFU / HGMMA (X not installed; HGMMA not a one-warp shape). On B300 the pair instructions get more held cycles than hardware in multi-warp code: the pipe now stalls behind every FFMA2 / FADD2 that waits at the stage, and with several warps on the SMSP the held warp is another warp's instruction (booked dispatch_stall) where hardware shows almost none; the missing piece on the one-warp side is X4 (the FFMA2 three-pair cells), on the multi-warp side it is the scheduler's part. Neither was used to choose anything.",
+   "state": "By the protocol's `passes` clause S is installed on both devices except for one open item of J4: B300 queue_basic q.stg.e6.w16 (0.759 -> 0.842, cycles + 21 %) is not explained. The leaves stay on the task branch; nothing is merged."
+  },
+  {
+   "when": "2026-11-26 (machine clock): the rising cells of J4 looked at one by one (owed by addendum 1); S stays installed on both devices",
+   "seven producer cells with several warps (H100 sched_basic a.ffma3.n16.w8, a.ffma3.n16.w32, operand_basic a.ffmas.3_41_22.n16.w32, a.ffmalane.n16.w32; B300 sched_basic a.ffma3.n16.w8, a.fadd2.n8.w16, operand_basic a.ffmalane.n16.w32)": "Per pc (old = operand_ports-r4, new = read_stage_queue-r2): the producers' pcs do not move; the four pcs that move most in every cell are NOPs / the ISETP of the frame, where the warps wait their turn, and what moves is issue_slot / operand_collector between them (e.g. H100 a.ffma3.n16.w8: the NOPs behind the run 8.0 / 4.8 / 13.3 on hardware, 9.3 / 4.5 / 13.2 before, 14.4 / 10.2 / 5.7 now). Loop totals stay within 2-7 % of hardware (H100 a.ffma3.n16.w32 386.6 hardware, 366.9 before, 393.8 now). Which waiting pc the held cycles land on is which warp is picked: the scheduler's side, not a one-warp shape.",
+   "B300 queue_basic q.stg.e6.w16": "Loop 138 on hardware, 177 with the installed rule before, 226 with S; the growth is warp_queue:lg on the STG pcs (7.5 -> 17.5 cycles each), no pc carries operand_collector. With debug switches on a dev build (root read_stage_queue-dev3b): the stalled gate off 216.6, the frozen clocks off 225.6, both off 252.8; keeping the head of the SM store list in a stalled cycle 219.0 (tried, reverted). So neither clause of S makes it longer -- without any holding at the read stage the cell is longest, and the six-entry rule held it at 177 by the way it spread the stores over the SM list. No mechanism is named; the cell was 28 % long before and belongs to the store list with sixteen warps. Stated as not explained."
+  }
+ ]
+}

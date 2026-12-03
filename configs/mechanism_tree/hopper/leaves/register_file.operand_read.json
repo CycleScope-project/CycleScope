@@ -4,10 +4,10 @@
    "collector": {
     "model": {
      "kind": "constant",
-     "value": 2
+     "value": 5
     },
     "sources": [
-     "dispatch_contention.h100.v4r1"
+     "read_stage_queue.h100.v2"
     ]
    },
    "enabled": {
@@ -16,16 +16,34 @@
      "value": 1
     },
     "sources": [
-     "dispatch_contention.h100.v4r1"
+     "operand_basic.h100.v1"
+    ]
+   },
+   "queue_entries": {
+    "model": {
+     "kind": "constant",
+     "value": 6
+    },
+    "sources": [
+     "operand_basic.h100.v1"
+    ]
+   },
+   "read_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5
+    },
+    "sources": [
+     "operand_basic.h100.v1"
     ]
    },
    "reads_per_cycle": {
     "model": {
      "kind": "constant",
-     "value": 2
+     "value": 1
     },
     "sources": [
-     "dispatch_contention.h100.v4r1"
+     "operand_basic.h100.v1"
     ]
    }
   },

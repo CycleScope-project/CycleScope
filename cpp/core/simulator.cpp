@@ -23,6 +23,7 @@ namespace IT = core::parameter_fields::INSTRUCTION_TEMPLATE;
 namespace RS = core::parameter_fields::RESOURCE;
 namespace SC = core::parameter_fields::SCHEDULER;
 namespace TR = core::parameter_fields::TIMING_ROW;
+namespace INT = core::parameter_fields::INSTANCE_TIMING;
 
 namespace {
 
@@ -32,6 +33,14 @@ constexpr std::uint8_t SCOPE_SMSP = 0, SCOPE_SM = 1, SCOPE_CLUSTER = 2;
 constexpr std::uint32_t SMSPS_PER_SM = 4;
 // SASS barrier index 7 (and 0xFF) means "none" (ControlWord default).
 constexpr std::uint8_t NO_BARRIER = 7;
+// stall ledger unit names: common/resources.json order (shared ids);
+// architecture-only units beyond the table fall back to the id
+constexpr const char* kStallUnitNames[] = {
+    "issue_frontend_smsp", "alu_smsp", "fma_smsp", "fmaheavy_smsp",
+    "xu_smsp", "uniform_smsp", "shfl_smsp", "shfl_sm", "fp64_sm",
+    "match_smsp", "matrix_smsp", "tensor_sm", "lsu_smsp", "atomic_sm",
+    "async_copy_sm", "tma_sm", "fence_view_async_sm",
+    "membar_cta_smsp"};
 
 std::uint64_t accumulate_spacing(double interval, double& residual) {
   // predecessor accumulate_measured_spacing: fractional intervals
@@ -53,11 +62,372 @@ std::uint64_t accumulate_spacing(double interval, double& residual) {
 
 }  // namespace
 
+// --stall-ledger: assign the blocked-instruction reason at each
+// verdict site; no-op when the option is off
+#define STALL_SET(w, r)                                        \
+  do {                                                         \
+    if (stall_on_) stall_set((w), (r));                        \
+  } while (0)
+
+std::uint32_t Simulator::stall_id_(const std::string& s) {
+  const auto it = stall_ids_.find(s);
+  if (it != stall_ids_.end()) return it->second;
+  const auto id = static_cast<std::uint32_t>(stall_names_.size());
+  stall_ids_.emplace(s, id);
+  stall_names_.push_back(s);
+  return id;
+}
+
+std::uint64_t Simulator::stall_inst_pc(std::uint64_t inst) const {
+  // absolute code address as in the job's code-address table; 0 for
+  // instances without one
+  const auto* a = code_address_of(inst);
+  return a ? *a : 0;
+}
+
+void Simulator::stall_set_inst(WarpState& w, const std::string& r,
+                               std::uint64_t inst) {
+  w.stall_reason = stall_id_(r);
+  w.stall_pc = stall_inst_pc(inst);
+  w.wp_active = false;
+  w.wp_free = 0;
+}
+void Simulator::stall_set(WarpState& w, const std::string& r) {
+  stall_set_inst(w, r, w.next_instance);
+}
+void Simulator::stall_set(WarpState& w, const char* r) {
+  stall_set_inst(w, std::string(r), w.next_instance);
+}
+
+void Simulator::stall_set_last(WarpState& w, const std::string& r) {
+  stall_set_inst(w, r, w.next_instance ? w.next_instance - 1 : 0);
+}
+
+void Simulator::stall_set_suspended(WarpState& w) {
+  // a nanosleep suspension samples at the instruction after NANOSLEEP;
+  // every other suspension stays at the instruction that armed it
+  const std::string r =
+      "suspended:" + std::string(stall_kind_name(w.block_kind));
+  if (w.block_kind == kSemaNanosleep)
+    stall_set_inst(w, r, stall_nanosleep_target(w));
+  else if (w.block_kind == kSemaDescriptorVisibility)
+    stall_set_inst(w, r, stall_fence_waiter(w));
+  else
+    stall_set_last(w, r);
+}
+
+// placement v1 rule F: the first instance behind the suspending one
+// (the warp's last issued instruction), at most 16 ahead, whose wait
+// mask holds the suspending instruction's write barrier; none: the
+// warp's next instance to issue
+std::uint64_t Simulator::stall_fence_waiter(const WarpState& w) const {
+  const std::uint64_t next = w.next_instance;
+  if (next == 0 || next >= w.end_instance) return next;
+  const auto& st = job_.templates[
+      job_.instances[next - 1].template_index];
+  const std::uint32_t wb = st.scoreboard_write;
+  if (wb >= NO_BARRIER) return next;
+  for (std::uint64_t j = next; j < next + 16 && j < w.end_instance; ++j)
+    if (job_.templates[job_.instances[j].template_index]
+            .scoreboard_wait_mask & (1u << wb))
+      return j;
+  return next;
+}
+
+// 6D: when a diverged lane suspends at NANOSLEEP, the next dynamic
+// instance can come from another thread group before returning to
+// sleep_pc + 16; skip up to 64 instances ahead to find the fallthrough.
+// When a diverged NANOSLEEP.SYNCS is followed by WARPSYNC (precomputed in
+// nanosleep_warpsync_), sibling lanes wait there and NCU samples sleeping
+// on that WARPSYNC instead of sleep_pc + 16 (sleep_warpsync_basic v1).
+std::uint64_t Simulator::stall_nanosleep_target(const WarpState& w) const {
+  const std::uint64_t next = w.next_instance;
+  if (next == 0 || next >= w.end_instance) return next;
+  const auto ws_it = nanosleep_warpsync_.find(next - 1);
+  if (ws_it != nanosleep_warpsync_.end()) return ws_it->second;
+  const std::uint64_t* sleep_pc = code_address_of(next - 1);
+  const std::uint64_t* next_pc = code_address_of(next);
+  if (!sleep_pc || !next_pc || *next_pc == *sleep_pc + 16) return next;
+  const std::uint64_t limit = std::min(next + 64, w.end_instance);
+  for (std::uint64_t j = next + 1; j < limit; ++j) {
+    const std::uint64_t* pc = code_address_of(j);
+    if (pc && *pc == *sleep_pc + 16) return j;
+  }
+  return next;
+}
+
+// placement v2 rule B: the cta_barrier interval armed by a BAR whose
+// template carries the DEFER_BLOCKING flag is booked on the first
+// instance j behind it (at most 64 ahead; none stops: the last one
+// looked at) that stops the warp: not pass(j) and dist(j) >= Dmin,
+// dist(first behind) = the BAR's stall field, dist(j + 1) = dist(j) +
+// max(1, stall field of j).  Dmin = the cta.release leaf's
+// defer_stop_distance_cycles (absent / 0: the booking of before).
+// pass: served by alu / fma / fmaheavy / uniform, no MIO turn, class
+// root not UMOV.
+std::uint64_t Simulator::stall_defer_target(
+    const WarpState& w, const InstructionTemplate& bar,
+    std::uint64_t bar_instance) {
+  if (!(bar.flags & kTemplateFlagDeferBlocking)) return kNone64;
+  std::uint64_t dmin = 0;
+  for (std::uint64_t ti = bar.timing_begin;
+       ti < bar.timing_begin + bar.timing_count; ++ti) {
+    if (timing_[ti].kind != kTimingCtaBarrierRelease) continue;
+    dmin = static_cast<std::uint64_t>(MechanismRuntime::field(
+        timing_fields(ti, nullptr), TR::DEFER_STOP_DISTANCE_CYCLES, 0.0));
+    break;
+  }
+  if (dmin == 0) return kNone64;
+  auto passes = [&](const InstructionTemplate& tj) {
+    const std::string_view cls =
+        job_.strings.c_str() + tj.operation_class;
+    if (cls.substr(0, cls.find('.')) == "UMOV") return false;
+    const auto idx = std::uint32_t(&tj - job_.templates.data());
+    if (idx >= tmpl_use_.size() || tmpl_use_[idx] == kNone64)
+      return false;
+    const auto& svc = service_fields(tj);
+    const std::uint32_t res = service_resource(tj, svc, 0);
+    const char* un = res == kNone32 ? nullptr : stall_unit_name(res);
+    if (!un) return false;
+    const std::string_view u = un;
+    if (u != "alu_smsp" && u != "fmaheavy_smsp" && u != "fma_smsp" &&
+        u != "uniform_smsp")
+      return false;
+    return MechanismRuntime::field(svc, IT::RETURN_INTERVAL_CYCLES,
+                                   0.0) == 0.0 &&
+           MechanismRuntime::field(svc, IT::SM_SERVICE_INTERVAL_CYCLES,
+                                   0.0) == 0.0;
+  };
+  std::uint64_t dist = bar.control & 0xF;
+  std::uint64_t last = kNone64;
+  for (std::uint64_t j = bar_instance + 1;
+       j <= bar_instance + 64 && j < w.end_instance; ++j) {
+    const auto& ij = job_.instances[j];
+    const auto& tj = job_.templates[ij.template_index];
+    last = j;
+    const bool wg_arrive = ij.semantics != kNone32 &&
+        job_.semantics[ij.semantics].kind == kSemaWarpgroupArrive;
+    if (dist >= dmin && !wg_arrive && !passes(tj)) return j;
+    dist += std::max<std::uint64_t>(1, tj.control & 0xF);
+  }
+  return last;
+}
+
+double Simulator::cta_release_service_interval(
+    const InstructionTemplate& t) {
+  for (std::uint64_t ti = t.timing_begin;
+       ti < t.timing_begin + t.timing_count; ++ti) {
+    if (timing_[ti].kind != kTimingCtaBarrierRelease) continue;
+    return MechanismRuntime::field(
+        timing_fields(ti, nullptr), TR::SERVICE_INTERVAL_CYCLES, 0.0);
+  }
+  return 0.0;
+}
+
+std::uint32_t Simulator::cta_release_defer_dmin(
+    const InstructionTemplate& t) {
+  if (!(t.flags & kTemplateFlagDeferBlocking)) return 0;
+  for (std::uint64_t ti = t.timing_begin;
+       ti < t.timing_begin + t.timing_count; ++ti) {
+    if (timing_[ti].kind != kTimingCtaBarrierRelease) continue;
+    return static_cast<std::uint32_t>(MechanismRuntime::field(
+        timing_fields(ti, nullptr), TR::DEFER_STOP_DISTANCE_CYCLES, 0.0));
+  }
+  return 0;
+}
+
+void Simulator::stall_set_cta_barrier(WarpState& w) {
+  if (w.cta_wait.book_instance != kNone64 &&
+      w.cta_wait.book_instance < w.end_instance)
+    stall_set_inst(w, "cta_barrier", w.cta_wait.book_instance);
+  else
+    stall_set(w, "cta_barrier");
+}
+
+// placement v1 rule M: reason id of control:membar:<class> /
+// control:fence:<class> for an instance of class MEMBAR* / FENCE*
+std::uint32_t Simulator::stall_membar_reason(const InstructionTemplate& t) {
+  const std::string_view cls = job_.strings.c_str() + t.operation_class;
+  if (cls.rfind("MEMBAR", 0) == 0)
+    return stall_id_("control:membar:" + std::string(cls));
+  if (cls.rfind("FENCE", 0) == 0)
+    return stall_id_("control:fence:" + std::string(cls));
+  return 0;
+}
+
+const char* Simulator::stall_kind_name(std::uint32_t kind) {
+  switch (kind) {
+    case kSemaMbarrierInit: return "mbarrier_init";
+    case kSemaMbarrierArrive: return "mbarrier_arrive";
+    case kSemaMbarrierExpectTx: return "mbarrier_expect_tx";
+    case kSemaMbarrierWait: return "mbarrier_wait";
+    case kSemaMbarrierInval: return "mbarrier_inval";
+    case kSemaCtaBarrierArrive: return "cta_barrier_arrive";
+    case kSemaCtaBarrierWait: return "cta_barrier_wait";
+    case kSemaClusterBarrierArrive: return "cluster_barrier_arrive";
+    case kSemaClusterBarrierWait: return "cluster_barrier_wait";
+    case kSemaTmaLoad: return "tma_load";
+    case kSemaBulkGroupIssue: return "bulk_group_issue";
+    case kSemaBulkGroupCommit: return "bulk_group_commit";
+    case kSemaBulkGroupWait: return "bulk_group_wait";
+    case kSemaAsyncCopyIssue: return "async_copy_issue";
+    case kSemaAsyncCopyCommit: return "async_copy_commit";
+    case kSemaAsyncCopyWait: return "async_copy_wait";
+    case kSemaBulkCopy: return "bulk_copy";
+    case kSemaBulkReduce: return "bulk_reduce";
+    case kSemaWarpgroupArrive: return "warpgroup_arrive";
+    case kSemaWarpgroupWait: return "warpgroup_wait";
+    case kSemaWgmma: return "wgmma";
+    case kSemaUmmaIssue: return "umma_issue";
+    case kSemaUmmaCommit: return "umma_commit";
+    case kSemaTmemAlloc: return "tmem_alloc";
+    case kSemaTmemDealloc: return "tmem_dealloc";
+    case kSemaTmemRelinquish: return "tmem_relinquish";
+    case kSemaTmemLoad: return "tmem_load";
+    case kSemaTmemStore: return "tmem_store";
+    case kSemaTmemCopy: return "tmem_copy";
+    case kSemaTmemWaitStore: return "tmem_wait_store";
+    case kSemaClcQuery: return "clc_query";
+    case kSemaSharedStoreAsync: return "shared_store_async";
+    case kSemaGlobalSync: return "gsync";
+    case kSemaReconvergenceStart: return "reconvergence_start";
+    case kSemaReconvergenceComplete: return "reconvergence_complete";
+    case kSemaNanosleep: return "sleep";
+    case kSemaDescriptorVisibility: return "descriptor_visibility";
+    case kSemaClockMarker: return "clock_marker";
+    case kSemaDependentsLaunch: return "dependents_launch";
+    default: return "kind";
+  }
+}
+
+const char* Simulator::stall_unit_name(std::uint32_t res) {
+  return res < std::size(kStallUnitNames) ? kStallUnitNames[res]
+                                        : nullptr;
+}
+
+// which term of register_retry() produced `r`: a masked barrier's
+// effective release first (issue_rules v1: the reason names the
+// producer whose release is the outstanding one), then the control
+// floor.  Register readiness is never the binding term any more.
+std::string Simulator::stall_reg_reason(
+    const WarpState& w, const InstructionTemplate& t,
+    std::uint64_t r, std::uint32_t* writer) const {
+  for (std::uint32_t b = 0; b < NO_BARRIER; ++b) {
+    if (!(t.scoreboard_wait_mask & (1u << b))) continue;
+    const bool prev = now_ == w.barrier_raised_at[b] + 1;
+    // mirror register_retry: in the t+1 window the barrier only binds
+    // when the previous release still holds; the retry then comes
+    // from the raised release
+    if (prev && w.barrier_prev_free[b] <= now_) continue;
+    const bool held_prev = prev;
+    const std::uint64_t term =
+        held_prev ? std::max(now_ + 1, w.barrier_free[b])
+                  : w.barrier_free[b];
+    if (term != r) continue;
+    const std::uint32_t pi = held_prev ? w.barrier_prev_writer[b]
+                                       : w.barrier_writer[b];
+    const bool is_read = held_prev ? w.barrier_prev_is_read[b]
+                                   : w.barrier_is_read[b];
+    std::string s = "barrier:";
+    if (writer) *writer = pi;
+    if (pi < job_.instances.size()) {
+      const auto& wi = job_.instances[pi];
+      s += job_.strings.c_str() +
+           job_.templates[wi.template_index].operation_class;
+      using HL = MemoryHierarchy::HitLevel;
+      if (const auto ih = inst_hit_.find(pi);
+          ih != inst_hit_.end()) {
+        if (ih->second == static_cast<std::uint8_t>(HL::l1))
+          s += ":l1";
+        else if (ih->second == static_cast<std::uint8_t>(HL::l2))
+          s += ":l2";
+        else if (ih->second == static_cast<std::uint8_t>(HL::dram))
+          s += ":dram";
+        else if (ih->second == (0x40 | 0)) s += ":same_line";
+        else if (ih->second == (0x40 | 1)) s += ":hit";
+        else if (ih->second == (0x40 | 2)) s += ":miss";
+        else if (ih->second == (0x40 | 3)) s += ":resident";
+        else if (ih->second == (0x40 | 4)) s += ":inflight";
+        else if (ih->second == (0x40 | 5)) s += ":first";
+        else if (ih->second == (0x40 | 6)) s += ":block";
+      }
+    } else {
+      s += "unknown";
+    }
+    if (is_read) s += ":read";
+    return s;
+  }
+  if (w.control_floor == r)
+    return (w.yield_floor && w.yield_floor == r)
+               ? "yield"
+               : stall_control_reason(w);
+  if (w.result_floor == r) return "mbarrier_wait_result";
+  return "other:register_retry";
+}
+
+// ledger name of the warp's current control floor once the yield-hint
+// name does not apply: a binding taken-branch envelope, YIELD service
+// floor or BSYNC service floor carries its mechanism name
+// (control:branch / control:yield / control:bsync); the stall field
+// and every other floor stay "control_floor"
+std::string Simulator::stall_control_reason(const WarpState& w) const {
+  switch (w.control_kind) {
+    case 1: return "control:branch";
+    case 2: return "control:yield";
+    case 3: return "control:bsync";
+    case 4:
+      return w.control_mech < stall_names_.size()
+                 ? stall_names_[w.control_mech]
+                 : std::string("control_floor");
+    default: return "control_floor";
+  }
+}
+
+void Simulator::write_stall_ledger() const {
+  // code address -> a static instruction owning it (operation_class
+  // column of residency rows)
+  std::unordered_map<std::uint64_t, std::uint64_t> addr_inst;
+  addr_inst.reserve(job_.code.size());
+  for (const auto& c : job_.code)
+    addr_inst[c.code_address] = c.instance;
+  FILE* f = std::fopen(opt_.stall_ledger.c_str(), "w");
+  if (!f)
+    throw EngineError("unsupported:engine:stall_ledger_open (" +
+                      opt_.stall_ledger + ")");
+  std::fprintf(f, "#schema\tcyclescope.stall-ledger.v1\n"
+                  "#warps\t%llu\n#cycles\t%llu\n",
+               (unsigned long long)warps_.size(),
+               (unsigned long long)out_.cycles);
+  for (const auto& [key, e] : stall_acc_) {
+    const char* op = "?";
+    if (const auto it = addr_inst.find(key.first);
+        it != addr_inst.end())
+      op = job_.strings.c_str() +
+           job_.templates[
+               job_.instances[it->second].template_index]
+               .operation_class;
+    const char* rn = key.second < stall_names_.size()
+                         ? stall_names_[key.second].c_str()
+                         : "other:unset";
+    std::fprintf(f, "residency\t%llx\t%s\t%s\t%llu\t%llu\n",
+                 (unsigned long long)key.first, op, rn,
+                 (unsigned long long)e.cycles,
+                 (unsigned long long)e.events);
+  }
+  for (const auto& [key, n] : stall_trans_)
+    std::fprintf(f, "transition\t%llx\t%llx\t%llu\n",
+                 (unsigned long long)key.first,
+                 (unsigned long long)key.second,
+                 (unsigned long long)n);
+  std::fclose(f);
+}
+
 Simulator::Simulator(const Job& job, MechanismRuntime& rt,
                      Options opt)
     : job_(job), rt_(rt),
       arch_(make_architecture(job.launch.device)), opt_(opt) {
   smsps_per_sm_ = SMSPS_PER_SM;
+  mem_cfg_.const_smsps_per_sm = smsps_per_sm_;
 }
 
 void Simulator::enqueue(Event::Kind k, std::uint64_t cycle,
@@ -162,8 +532,21 @@ void Simulator::place_warps() {
     segment_ctas_[s].push_back(c.cta_index);
     segment_wpc_[s] = std::max(segment_wpc_[s], c.warp_count);
   }
-  for (std::uint32_t i = 0; i < job_.warps.size(); ++i)
-    cta_warps_[job_.warps[i].cta_index].push_back(i);
+  cta_warps_.assign(job_.ctas.size(), {});
+  warp_wg_.assign(job_.warps.size(), 0);
+  {
+    std::unordered_map<std::uint64_t, std::uint32_t> wg_ids;
+    for (std::uint32_t i = 0; i < job_.warps.size(); ++i) {
+      const auto& wi = job_.warps[i];
+      cta_warps_[wi.cta_index].push_back(i);
+      const std::uint64_t key =
+          (static_cast<std::uint64_t>(wi.cta_index) << 16) |
+          static_cast<std::uint64_t>(wi.warp_in_cta >> 2);
+      auto [it, ins] = wg_ids.emplace(
+          key, static_cast<std::uint32_t>(wg_ids.size()));
+      warp_wg_[i] = it->second;
+    }
+  }
   std::uint32_t rr_sm_ = 0;  // dispatch-disabled CTA round-robin
   std::unordered_map<std::uint32_t, std::uint32_t> rr_cta_sm;
   for (std::uint32_t i = 0; i < job_.warps.size(); ++i) {
@@ -175,6 +558,7 @@ void Simulator::place_warps() {
     ++cta_live_warps_[w.cta];
     w.next_instance = wi.first_instance;
     w.end_instance = wi.first_instance + wi.instance_count;
+    w.entry_fragment_pending = has_tmem_entry_fragment_;
     update_ready_at(w);
     w.sm = cta.sm_id;
     w.slot = wi.warp_slot;
@@ -211,6 +595,9 @@ void Simulator::place_warps() {
     w.smsp = w.slot % smsps_per_sm_;
     w.resident = true;
     sm_used_.insert(w.sm);
+    ++sm_resident_warps_[w.sm];
+    sm_resident_smsp_mask_[w.sm] |= 1u << w.smsp;
+    ++sm_smsp_resident_[(std::uint64_t{w.sm} << 8) | w.smsp];
     smsps_[w.sm][w.smsp].warps.push_back(i);
     if (i >= active_pos_.size()) active_pos_.resize(i + 1);
     active_pos_[i] = active_.size();
@@ -227,6 +614,13 @@ void Simulator::place_warps() {
           (p <= 4 ? w.smsp : w.slot) % p);
       fetch_.launch_prefetch(w.sm, w.smsp, ch, *ca,
                              w.entry_cycle);
+      if (mem_cfg_.const_launch_hold > 0.0) {
+        const std::uint64_t a =
+            fetch_.enabled() && fetch_.launch_first_line()
+                ? w.entry_cycle + fetch_.launch_first_line()
+                : w.entry_cycle;
+        mem_.set_const_launch_hold(w.sm, a + const_launch_hold_cycles_);
+      }
     }
   }
   // initial queue pass: anything placeable enters after the last
@@ -281,6 +675,9 @@ void Simulator::admit_cluster(std::uint32_t entry_index) {
       w.entry_cycle = now_;
       w.resident = true;
       sm_used_.insert(w.sm);
+      ++sm_resident_warps_[w.sm];
+      sm_resident_smsp_mask_[w.sm] |= 1u << w.smsp;
+      ++sm_smsp_resident_[(std::uint64_t{w.sm} << 8) | w.smsp];
       smsps_[w.sm][w.smsp].warps.push_back(i);
       smsps_[w.sm][w.smsp].needs_eval = true;
       newly_resident.push_back(i);
@@ -307,6 +704,13 @@ void Simulator::admit_cluster(std::uint32_t entry_index) {
       const std::uint32_t ch = static_cast<std::uint32_t>(
           (p <= 4 ? w.smsp : w.slot) % p);
       fetch_.launch_prefetch(w.sm, w.smsp, ch, *ca, now_);
+      if (mem_cfg_.const_launch_hold > 0.0) {
+        const std::uint64_t a =
+            fetch_.enabled() && fetch_.launch_first_line()
+                ? now_ + fetch_.launch_first_line()
+                : now_;
+        mem_.set_const_launch_hold(w.sm, a + const_launch_hold_cycles_);
+      }
     }
   }
 }
@@ -474,6 +878,66 @@ void Simulator::load_setup() {
         const auto itbu = f.find(CC::BANK0_UNIFORM_ACCESS_CYCLES);
         mem_cfg_.const_bank0_uniform =
             itbu == f.end() ? -1.0 : itbu->second;
+        const auto ith0 =
+            f.find(CC::UNIFORM_BANK0_COLD_HOLD_CYCLES);
+        mem_cfg_.const_ubank0_hold =
+            ith0 == f.end() ? -1.0 : ith0->second;
+        const auto ithu = f.find(CC::UNIFORM_COLD_HOLD_CYCLES);
+        mem_cfg_.const_uhold =
+            ithu == f.end() ? -1.0 : ithu->second;
+        const auto itr = f.find(CC::UNIFORM_RESIDENT_HOLD_CYCLES);
+        mem_cfg_.const_uresident_hold =
+            itr == f.end() ? -1.0 : itr->second;
+        const auto itv = f.find(CC::VECTOR_BANK0_COLD_LATENCY_CYCLES);
+        mem_cfg_.const_vbank0_cold =
+            itv == f.end() ? -1.0 : itv->second;
+        // constant_paths v1: the model is on when both first-touch
+        // fields are present (const_paths()); absent -> old rules
+        if (const auto it = f.find(CC::UNIFORM_FIRST_TOUCH_CYCLES);
+            it != f.end()) mem_cfg_.const_ufirst = it->second;
+        if (const auto it = f.find(CC::UNIFORM_REREAD_CYCLES);
+            it != f.end()) mem_cfg_.const_ureread = it->second;
+        if (const auto it = f.find(CC::UNIFORM_FILL_INTERVAL_CYCLES);
+            it != f.end()) mem_cfg_.const_ufill_interval = it->second;
+        if (const auto it = f.find(CC::VECTOR_FIRST_TOUCH_CYCLES);
+            it != f.end()) mem_cfg_.const_vfirst = it->second;
+        if (const auto it = f.find(CC::VECTOR_REREAD_CYCLES);
+            it != f.end()) mem_cfg_.const_vreread = it->second;
+        if (const auto it = f.find(CC::VECTOR_FILL_INTERVAL_CYCLES);
+            it != f.end()) mem_cfg_.const_vfill_interval = it->second;
+        if (const auto it = f.find(CC::BLOCK_BYTES); it != f.end())
+          mem_cfg_.const_block_bytes =
+              static_cast<std::uint64_t>(it->second);
+        if (const auto it = f.find(CC::BLOCK_FETCH_CYCLES);
+            it != f.end()) mem_cfg_.const_block_fetch = it->second;
+        if (const auto it = f.find(CC::BANK0_BLOCK_FETCH_CYCLES);
+            it != f.end()) mem_cfg_.const_bank0_block_fetch = it->second;
+        if (const auto it = f.find(CC::BANK0_PRELOAD_CODE_BYTES);
+            it != f.end())
+          mem_cfg_.const_bank0_preload_code_bytes =
+              static_cast<std::uint64_t>(it->second);
+        if (const auto it =
+                f.find(CC::UNIFORM_FIRST_TOUCH_FEW_WARPS_CYCLES);
+            it != f.end()) mem_cfg_.const_ufirst_few = it->second;
+        if (const auto it = f.find(CC::UNIFORM_FEW_WARPS_LIMIT);
+            it != f.end())
+          mem_cfg_.const_few_warps_limit =
+              static_cast<std::uint64_t>(it->second);
+        if (const auto it =
+                f.find(CC::UNIFORM_FIRST_TOUCH_MIN_SMSPS);
+            it != f.end())
+          mem_cfg_.const_ufirst_min_smsps =
+              static_cast<std::uint64_t>(it->second);
+        if (const auto it = f.find(CC::LAUNCH_CODE_HOLD_CYCLES);
+            it != f.end()) mem_cfg_.const_launch_hold = it->second;
+        if (const auto it = f.find(CC::LAUNCH_CODE_HOLD_MIN_BYTES);
+            it != f.end())
+          mem_cfg_.const_launch_hold_min =
+              static_cast<std::uint64_t>(it->second);
+        if (const auto it = f.find(CC::LAUNCH_CODE_HOLD_FULL_BYTES);
+            it != f.end())
+          mem_cfg_.const_launch_hold_full =
+              static_cast<std::uint64_t>(it->second);
       }
     }
     if (u.schema_id == 32) {
@@ -579,6 +1043,26 @@ void Simulator::load_setup() {
   }
   mem_cfg_.shared_static_bytes = job_.launch.shared_static_bytes;
   mem_cfg_.shared_dynamic_bytes = job_.launch.shared_dynamic_bytes;
+  // constant_head v1: hold of the SM's constant fills behind the
+  // launch's code fill; fails closed when the leaf is on but the
+  // launch does not carry the fact
+  if (mem_cfg_.const_launch_hold > 0.0) {
+    if (!job_.launch.function_code_bytes)
+      throw EngineError("missing_fact:function_code_bytes (LNCH)");
+    double frac = 1.0;
+    if (mem_cfg_.const_launch_hold_full > mem_cfg_.const_launch_hold_min) {
+      frac = (static_cast<double>(job_.launch.function_code_bytes) -
+              static_cast<double>(mem_cfg_.const_launch_hold_min)) /
+             static_cast<double>(mem_cfg_.const_launch_hold_full -
+                                 mem_cfg_.const_launch_hold_min);
+      frac = std::min(1.0, std::max(0.0, frac));
+    } else if (job_.launch.function_code_bytes <
+               mem_cfg_.const_launch_hold_min)
+      frac = 0.0;
+    const_launch_hold_cycles_ =
+        static_cast<std::uint64_t>(
+            std::llround(mem_cfg_.const_launch_hold * frac));
+  }
   const std::uint64_t threads =
       std::uint64_t(job_.launch.block_x) * job_.launch.block_y *
       job_.launch.block_z;
@@ -633,6 +1117,21 @@ void Simulator::load_setup() {
       }
     }
   }
+  // constant_paths v1: per-SM key for the per-GPC block layer —
+  // TOPO gpc when the SM's row carries one; an SM without a TOPO row
+  // (or without a gpc in it) is its own GPC
+  if (mem_cfg_.const_paths() && mem_cfg_.const_block_bytes)
+    for (const auto& t : job_.topology)
+      sm_const_gpc_[t.sm] = t.gpc != 0xFFFFFFFFu
+          ? t.gpc : (0x80000000ull | t.sm);
+  if (!job_.code.empty()) {
+    std::uint64_t lo = job_.code[0].code_address, hi = lo;
+    for (const auto& c : job_.code) {
+      lo = std::min(lo, c.code_address);
+      hi = std::max(hi, c.code_address);
+    }
+    mem_cfg_.const_code_span_bytes = hi - lo + 16;
+  }
   mem_ = MemoryHierarchy(mem_cfg_);
   timing_ = job_.timing;
   if (sched_use_ != kNone64) {
@@ -645,6 +1144,35 @@ void Simulator::load_setup() {
         MechanismRuntime::field(f, SC::TRY_NEXT_ON_BLOCK, 1.0) != 0.0;
     policy_.unit_grant_lwf =
         MechanismRuntime::field(f, SC::UNIT_GRANT_POLICY, 0.0) != 0.0;
+    policy_.selection_policy = static_cast<std::uint32_t>(
+        MechanismRuntime::field(f, SC::SELECTION_POLICY, 0.0));
+    policy_.normal_order = static_cast<std::uint32_t>(
+        MechanismRuntime::field(f, SC::NORMAL_ORDER, 0.0));
+    policy_.holder_policy = static_cast<std::uint32_t>(
+        MechanismRuntime::field(f, SC::HOLDER_POLICY, 0.0));
+    policy_.yielded_order = static_cast<std::uint32_t>(
+        MechanismRuntime::field(f, SC::YIELDED_ORDER, 0.0));
+    policy_.yield_position_cycles = static_cast<std::uint32_t>(
+        MechanismRuntime::field(f, SC::YIELD_POSITION_CYCLES, 0.0));
+    if (policy_.selection_policy == 1 && policy_.yielded_order == 5 &&
+        policy_.yield_position_cycles == 0)
+      throw EngineError("unsupported:scheduler:yield_position_cycles (0)");
+    if (policy_.selection_policy > 1 || policy_.normal_order > 1 ||
+        policy_.holder_policy > 3 || policy_.yielded_order > 5) {
+      char buf[96];
+      std::snprintf(buf, sizeof buf,
+                    "unsupported:scheduler:selection (%u, %u, %u, %u)",
+                    policy_.selection_policy, policy_.normal_order,
+                    policy_.holder_policy, policy_.yielded_order);
+      throw EngineError(buf);
+    }
+    if (policy_.selection_policy == 1 && policy_.issue_slots != 1) {
+      char buf[96];
+      std::snprintf(buf, sizeof buf,
+                    "unsupported:scheduler:issue_slots (%u)",
+                    policy_.issue_slots);
+      throw EngineError(buf);
+    }
   }
   if (operand_use_ != kNone64) {
     namespace OPR = core::parameter_fields::OPERAND_READ;
@@ -655,11 +1183,27 @@ void Simulator::load_setup() {
         MechanismRuntime::field(f, OPR::READS_PER_CYCLE, 2.0));
     operand_cfg_.collector = static_cast<std::uint32_t>(
         MechanismRuntime::field(f, OPR::COLLECTOR, 0.0));
-    if (operand_cfg_.enabled && operand_cfg_.collector != 2) {
+    operand_cfg_.read_latency = static_cast<std::uint32_t>(
+        MechanismRuntime::field(f, OPR::READ_LATENCY_CYCLES, 0.0));
+    operand_cfg_.queue_entries = static_cast<std::uint32_t>(
+        MechanismRuntime::field(f, OPR::QUEUE_ENTRIES, 0.0));
+    if (operand_cfg_.enabled && operand_cfg_.collector != 2 &&
+        operand_cfg_.collector != 3 && operand_cfg_.collector != 4 &&
+        operand_cfg_.collector != 5) {
       char buf[96];
       std::snprintf(buf, sizeof buf,
                     "unsupported:engine:operand_read_collector (%u)",
                     operand_cfg_.collector);
+      throw std::runtime_error(buf);
+    }
+    if (operand_cfg_.enabled && operand_cfg_.collector >= 3 &&
+        (operand_cfg_.reads_per_cycle != 1 ||
+         operand_cfg_.queue_entries < 1)) {
+      char buf[112];
+      std::snprintf(buf, sizeof buf,
+                    "unsupported:engine:operand_read_ports (%u, %u)",
+                    operand_cfg_.reads_per_cycle,
+                    operand_cfg_.queue_entries);
       throw std::runtime_error(buf);
     }
   }
@@ -720,7 +1264,14 @@ void Simulator::load_setup() {
           static_cast<std::uint64_t>(MechanismRuntime::field(f, 13, 0.0));
       fc.l0_ways =
           static_cast<std::uint64_t>(MechanismRuntime::field(f, 14, 0.0));
+      fc.launch_first_line =
+          static_cast<std::uint64_t>(MechanismRuntime::field(f, 15, 0.0));
+      fc.launch_stream = MechanismRuntime::field(f, 16, 0.0);
+      fc.gcc_cycles_per_line = MechanismRuntime::field(f, 17, 0.0);
     }
+    for (const auto& t : job_.topology)
+      fc.sm_gpc[t.sm] =
+          t.gpc != 0xFFFFFFFFu ? t.gpc : (0x80000000ull | t.sm);
     if (fc.enabled && fc.line_bytes == 0)
       throw EngineError("unsupported:engine:fetch_line_bytes ()");
     if (job_.code.empty()) fc.enabled = false;
@@ -728,6 +1279,32 @@ void Simulator::load_setup() {
     fetch_enabled_ = fc.enabled;
     if (!fetch_enabled_) tele2_[kTele2FetchUnavailable] = 1;
   }
+  // kernel_boundary K4 (schema-25 fields 4/5): armed only when both
+  // exit fields are present; absent -> the drain path is unchanged
+  if (lifecycle_use_ != kNone64) {
+    const auto& f = rt_.resolve(lifecycle_use_, engine_facts_, nullptr);
+    if (f.find(4) != f.end() && f.find(5) != f.end()) {
+      exit_branch_cycles_ = static_cast<std::uint64_t>(f.at(4));
+      exit_tail_cycles_ = static_cast<std::uint64_t>(f.at(5));
+      exit_k4_ = true;
+    }
+    if (const auto ef = f.find(6); ef != f.end() && ef->second > 0.0)
+      entry_fragment_wait_cycles_ =
+          static_cast<std::uint64_t>(std::llround(ef->second));
+  }
+  bool has_elect = false;
+  bool has_utcatomsws = false;
+  tmpl_exit_.assign(job_.templates.size(), 0);
+  for (std::size_t i = 0; i < job_.templates.size(); ++i) {
+    const std::string_view cls =
+        job_.strings.c_str() + job_.templates[i].operation_class;
+    if (cls == "EXIT") tmpl_exit_[i] = 1;
+    if (cls == "ELECT" || cls.rfind("ELECT.", 0) == 0) has_elect = true;
+    if (cls == "UTCATOMSWS" || cls.rfind("UTCATOMSWS.", 0) == 0)
+      has_utcatomsws = true;
+  }
+  has_tmem_entry_fragment_ =
+      entry_fragment_wait_cycles_ > 0 && has_elect && has_utcatomsws;
   {
     bool dense = job_.code.size() == job_.instances.size();
     for (std::size_t i = 0; dense && i < job_.code.size(); ++i)
@@ -741,6 +1318,16 @@ void Simulator::load_setup() {
       for (const auto& c : job_.code)
         code_addr_[c.instance] = c.code_address;
     }
+  }
+  stall_on_ = !opt_.stall_ledger.empty();
+  if (stall_on_) {
+    stall_drain_id_ = stall_id_("exit_drain");
+    stall_cfloor_id_ = stall_id_("control_floor");
+    stall_cbranch_id_ = stall_id_("control:branch");
+    stall_cyield_id_ = stall_id_("control:yield");
+    stall_cbsync_id_ = stall_id_("control:bsync");
+    stall_cta_bar_id_ = stall_id_("cta_barrier");
+    stall_clbar_id_ = stall_id_("cluster_barrier");
   }
 
   for (const auto& r : job_.register_refs)
@@ -922,6 +1509,31 @@ void Simulator::load_setup() {
         sleeps.push_back(i);
     }
     close_region();
+    // S3-A (sleep_warpsync_basic v1): a diverged NANOSLEEP.SYNCS parks
+    // sibling lanes at the forward WARPSYNC within the same CTA-barrier
+    // interval; reverse scan binds each such sleep to that WARPSYNC.
+    std::uint64_t next_ws = kNone64;
+    for (std::uint64_t i = wi.first_instance + wi.instance_count;
+         i-- > wi.first_instance;) {
+      const auto& inst = job_.instances[i];
+      const std::string_view cls(
+          job_.strings.c_str() +
+          job_.templates[inst.template_index].operation_class);
+      if (cls == "WARPSYNC" || cls.rfind("WARPSYNC.", 0) == 0) {
+        next_ws = i;
+        continue;
+      }
+      if (inst.semantics == kNone32) continue;
+      const auto& sm = job_.semantics[inst.semantics];
+      if (sm.kind == kSemaCtaBarrierWait) {
+        next_ws = kNone64;
+      } else if (sm.kind == kSemaNanosleep &&
+                 (sm.flags & kSemaFlagSyncs) &&
+                 (sm.flags & kSemaFlagDiverged) &&
+                 next_ws != kNone64) {
+        nanosleep_warpsync_[i] = next_ws;
+      }
+    }
   }
 }
 
@@ -948,23 +1560,30 @@ const Fields& Simulator::service_fields(const InstructionTemplate& t) {
 }
 
 void Simulator::update_ready_at(WarpState& w) {
-  // ready_at_ = max(source reg_ready, masked barrier_free) for the
-  // current next_instance — both only change at issue time, so the
-  // value is exact until this warp's next issue
+  // ready_at_ = earliest cycle (> now_) at which the masked barriers
+  // and the control floor let the current next_instance issue —
+  // issue_rules v1 R1: source-register readiness is not an issue
+  // term; R3: a barrier raised at now_ is judged by its previous
+  // release at now_ + 1 and by the raised release from now_ + 2 on.
+  // barrier state only changes at issue time, so the value is exact
+  // until this warp's next issue
   w.ready_at_ = 0;
   if (w.next_instance >= w.end_instance) return;
   const auto& inst = job_.instances[w.next_instance];
   const auto& t = job_.templates[inst.template_index];
-  for (std::uint32_t i = 0; i < t.source_count; ++i) {
-    const auto reg = reg_id(job_.register_refs[t.source_begin + i]);
-    const std::uint64_t v =
-        reg < w.reg_ready.size() ? w.reg_ready[reg] : 0;
-    w.ready_at_ = std::max(w.ready_at_, v);
+  for (std::uint32_t b = 0; b < NO_BARRIER; ++b) {
+    if (!(t.scoreboard_wait_mask & (1u << b))) continue;
+    std::uint64_t c;
+    if (w.barrier_raised_at[b] == now_)
+      c = w.barrier_prev_free[b] <= now_ + 1
+              ? now_ + 1
+              : std::max(now_ + 2, w.barrier_free[b]);
+    else
+      c = std::max(now_ + 1, w.barrier_free[b]);
+    w.ready_at_ = std::max(w.ready_at_, c);
   }
-  for (std::uint32_t b = 0; b < NO_BARRIER; ++b)
-    if (t.scoreboard_wait_mask & (1u << b))
-      w.ready_at_ = std::max(w.ready_at_, w.barrier_free[b]);
   w.ready_at_ = std::max(w.ready_at_, w.control_floor);
+  w.ready_at_ = std::max(w.ready_at_, w.result_floor);
 }
 
 // ---- readiness (fixed order; buckets per spec) ----------------------
@@ -1000,6 +1619,38 @@ bool Simulator::sync_shared_store(
   return true;
 }
 
+std::uint64_t Simulator::barrier_effective(
+    const WarpState& w, std::uint32_t b, std::uint64_t now) {
+  return now == w.barrier_raised_at[b] + 1 ? w.barrier_prev_free[b]
+                                         : w.barrier_free[b];
+}
+
+void Simulator::raise_barrier(WarpState& w, std::uint32_t b,
+                              std::uint64_t free_cycle, bool is_read) {
+  // an ordinary producer raising the barrier while it is pending must
+  // not be lost
+  if (w.barrier_pending_count[b] && free_cycle != kPending)
+    w.barrier_pending_floor[b] =
+        std::max(w.barrier_pending_floor[b], free_cycle);
+  w.barrier_prev_free[b] = w.barrier_free[b];
+  w.barrier_prev_writer[b] = w.barrier_writer[b];
+  w.barrier_prev_is_read[b] = w.barrier_is_read[b];
+  w.barrier_raised_at[b] = now_;
+  if (stall_on_) {
+    const auto& ri = job_.instances[w.next_instance];
+    if (ri.semantics != kNone32 &&
+        (job_.semantics[ri.semantics].flags & kSemaFlagWaitOrigin)) {
+      w.origin_inst = w.next_instance;
+      w.origin_issue = now_;
+    }
+  }
+  if (free_cycle > w.barrier_free[b]) {
+    w.barrier_free[b] = free_cycle;
+    w.barrier_writer[b] = static_cast<std::uint32_t>(w.next_instance);
+    w.barrier_is_read[b] = is_read;
+  }
+}
+
 bool Simulator::register_ready(const WarpState& w,
                                const InstructionTemplate& t) const {
   for (std::uint32_t i = 0; i < t.source_count; ++i) {
@@ -1014,7 +1665,7 @@ bool Simulator::scoreboard_ready(const WarpState& w,
                                  const InstructionTemplate& t) const {
   for (std::uint32_t b = 0; b < NO_BARRIER; ++b) {
     if (t.scoreboard_wait_mask & (1u << b)) {
-      if (w.barrier_free[b] > now_)
+      if (barrier_effective(w, b, now_) > now_)
         return false;
     }
   }
@@ -1034,18 +1685,48 @@ std::uint64_t Simulator::max_source_reg_ready(
 
 std::uint64_t Simulator::register_retry(
     const WarpState& w, const InstructionTemplate& t) const {
+  // issue_rules v1 R1: the terms are the wait-mask barriers and the
+  // control floor only — registers never hold issue.  R3: a barrier
+  // raised at now_ - 1 is judged by its previous release this cycle;
+  // when that previous release is the binding term the retry is the
+  // raised release (which the next cycle sees), never <= now_
   std::uint64_t r = kNever;
-  for (std::uint32_t i = 0; i < t.source_count; ++i) {
-    std::uint32_t reg = reg_id(job_.register_refs[t.source_begin + i]);
-    if (reg < w.reg_ready.size() && w.reg_ready[reg] > now_)
-      r = std::min(r, w.reg_ready[reg]);
-  }
-  for (std::uint32_t b = 0; b < NO_BARRIER; ++b)
-    if ((t.scoreboard_wait_mask & (1u << b)) &&
-        w.barrier_free[b] > now_)
+  for (std::uint32_t b = 0; b < NO_BARRIER; ++b) {
+    if (!(t.scoreboard_wait_mask & (1u << b))) continue;
+    if (now_ == w.barrier_raised_at[b] + 1) {
+      if (w.barrier_prev_free[b] > now_)
+        r = std::min(r, std::max(now_ + 1, w.barrier_free[b]));
+    } else if (w.barrier_free[b] > now_) {
       r = std::min(r, w.barrier_free[b]);
+    }
+  }
   if (w.control_floor > now_) r = std::min(r, w.control_floor);
+  if (w.result_floor > now_) r = std::min(r, w.result_floor);
   return r;
+}
+
+std::uint64_t Simulator::frozen_end(const SmspState& s,
+                                    std::uint64_t start,
+                                    std::uint64_t end) {
+  // read_stage_queue v2 S3: a stalled cycle does not count
+  auto it = std::upper_bound(s.stalled.begin(), s.stalled.end(), start);
+  for (; it != s.stalled.end() && *it < end; ++it) ++end;
+  return end;
+}
+
+void Simulator::mark_stalled(SmspState& s, std::uint64_t lo,
+                             std::uint64_t hi) {
+  for (std::uint64_t c = lo; c < hi; ++c) {
+    auto it = std::lower_bound(s.stalled.begin(), s.stalled.end(), c);
+    if (it == s.stalled.end() || *it != c) s.stalled.insert(it, c);
+  }
+  // cycles far behind the clock are never asked for again
+  if (s.stalled.size() > 1024) {
+    const std::uint64_t keep = now_ > 256 ? now_ - 256 : 0;
+    s.stalled.erase(s.stalled.begin(),
+                    std::lower_bound(s.stalled.begin(), s.stalled.end(),
+                                     keep));
+  }
 }
 
 std::uint64_t Simulator::capacity_ready(
@@ -1119,6 +1800,11 @@ bool Simulator::resource_ready(
     WarpState& w, const InstructionTemplate& t,
     const Fields& svc) {
   for (std::uint32_t which = 0; which < 2; ++which) {
+    // read_stage_queue v2 X1: the unit is entered from the read stage
+    if (which == 0 && operand_cfg_.enabled &&
+        operand_cfg_.collector == 5 &&
+        MechanismRuntime::field(svc, IT::STAGE_ADMIT_COUNT, 0.0) > 0.0)
+      continue;
     const std::uint32_t res = service_resource(t, svc, which);
     if (res == kNone32) continue;
     const auto dit = res_def_.find(res);
@@ -1134,13 +1820,21 @@ bool Simulator::resource_ready(
     }
     bool any_ready = false;
     std::uint64_t earliest = kNever;
+    // read_stage_queue v2 S3: an SMSP unit's start interval does not
+    // run in the SMSP's stalled cycles
+    const bool frozen5 = operand_cfg_.enabled &&
+                         operand_cfg_.collector == 5 &&
+                         d.scope == SCOPE_SMSP;
     for (std::uint64_t copy = 0; copy < d.copies; ++copy) {
       auto& r = resource_state(res, copy, owner, d);
       if (!r.seen) {
         r.resource = res; r.copy = copy;
         r.seen = true;
       }
-      std::uint64_t ready = std::max(now_, r.next_free);
+      std::uint64_t ready = std::max(
+          now_, frozen5 ? frozen_end(smsps_[w.sm][w.smsp], r.grant,
+                                     r.next_free)
+                        : r.next_free);
       if (cap) ready = capacity_ready(r.completions, cap, ready);
       if (ready <= now_) { any_ready = true; break; }
       r.wait_cycles += ready - now_;
@@ -1160,6 +1854,11 @@ bool Simulator::resource_ready(
         w.unit_blocked = true;
       }
       w.last_wait = WaitBucket::kResource;
+      if (stall_on_) {
+        const char* un = stall_unit_name(res);
+        stall_set(w, "unit:" +
+                     std::string(un ? un : std::to_string(res)));
+      }
       w.retry_at = earliest;
       return false;
     }
@@ -1192,6 +1891,11 @@ bool Simulator::resource_ready(
           }
           w.unit_blocked = true;
           w.last_wait = WaitBucket::kResource;
+          if (stall_on_) {
+            const char* un = stall_unit_name(res);
+            stall_set(w, "unit_outbid:" +
+                         std::string(un ? un : std::to_string(res)));
+          }
           w.retry_at = now_ + 1;
           return false;
         }
@@ -1209,8 +1913,58 @@ void Simulator::clear_unit_waiter(WarpState& w) {
   w.unit_wait_key = kNone64;
 }
 
+std::uint64_t Simulator::warp_queue_row(const InstructionTemplate& t,
+                                        const InstructionInstance& inst) {
+  if (!t.timing_count) return kNone64;
+  if (inst.memory_access != kNone32 &&
+      (job_.accesses[inst.memory_access].flags & 0x20))
+    return kNone64;
+  for (std::uint64_t ti = t.timing_begin;
+       ti < t.timing_begin + t.timing_count; ++ti) {
+    if (timing_[ti].kind != kTimingWarpQueueEntry || !timing_[ti].enabled)
+      continue;
+    if (MechanismRuntime::field(timing_fields(ti), TR::ENABLED, 1.0) ==
+        0.0) {
+      timing_[ti].enabled = 0;
+      return kNone64;
+    }
+    return ti;
+  }
+  return kNone64;
+}
+
+bool Simulator::store_fast_path(const WarpState& w,
+                                const InstructionInstance& inst,
+                                std::uint64_t* line) const {
+  *line = ~0ull;
+  if (inst.memory_access == kNone32) return false;
+  const auto& ma = job_.accesses[inst.memory_access];
+  if ((ma.flags & 0x7) != 0 || (ma.flags & 0x1C0) != 0x40 ||
+      ma.sector_count == 0)
+    return false;
+  const auto* secs = job_.sectors.data() + ma.sector_begin;
+  std::uint64_t first_line = ~0ull, bytes = 0;
+  std::uint32_t lanes = 0;
+  bool one_line = true;
+  for (std::size_t i = 0; i < ma.sector_count; ++i) {
+    const std::uint64_t l = secs[i].address >> 7;
+    if (i == 0) first_line = l;
+    else if (l != first_line) one_line = false;
+    bytes += static_cast<std::uint64_t>(__builtin_popcount(secs[i].byte_mask));
+    lanes |= secs[i].lane_mask;
+  }
+  if (!one_line) return false;
+  *line = first_line;
+  if (lanes == 0) return false;  // TMA / bulk: no per-lane facts
+  // per-lane width from the written bytes (the access record has no
+  // width field): bytes / active lanes
+  const std::uint64_t width = bytes / __builtin_popcount(lanes);
+  return width >= 4 && w.last_store_line == first_line;
+}
+
 bool Simulator::try_issue(WarpState& w) {
   w.unit_blocked = false;
+  w.queue_deferred = false;
   if (w.next_instance >= w.end_instance) return false;
   // rule 3b (§13.10): the head of a foldable poll region waits on the
   // paired winner's acquire readiness; once ready every instance in
@@ -1229,6 +1983,7 @@ bool Simulator::try_issue(WarpState& w) {
       gsync_wait_smsps_.insert(
           (std::uint64_t(w.sm) << 3) | w.smsp);
       w.last_wait = WaitBucket::kSemantic;
+      STALL_SET(w, "gsync");
       return false;
     }
     if (w.region_wait_mark != ~0ull) {
@@ -1277,6 +2032,17 @@ bool Simulator::try_issue(WarpState& w) {
   static const std::uint64_t dbg_inst = kDebugInst
       ? std::strtoull(std::getenv("CYCLESCOPE_DEBUG_INST"), nullptr, 0)
       : kNone64;
+  // read_stage_queue v2 S3: the stall count of the warp's last
+  // instruction does not run in the SMSP's stalled cycles (other warps
+  // may have added some since the issue)
+  if (w.frozen_stall && operand_cfg_.enabled &&
+      operand_cfg_.collector == 5) {
+    const std::uint64_t fe = frozen_end(smsps_[w.sm][w.smsp],
+                                        w.frozen_issue,
+                                        w.frozen_issue + w.frozen_stall);
+    if (fe > w.control_floor) w.control_floor = fe;
+    if (fe > w.control_stall_end) w.control_stall_end = fe;
+  }
   // readiness order (§13.2): semantic -> resource ->
   // register/scoreboard/control -> arch
   if (!semantic_ready(w, inst, sema)) {
@@ -1284,13 +2050,71 @@ bool Simulator::try_issue(WarpState& w) {
     // (mbarrier waits, gsync) stay in the semantic bucket
     if (w.blocked_until > now_) {
       w.last_wait = w.block_bucket;
+      if (stall_on_)
+        stall_set_suspended(w);
       w.retry_at = w.blocked_until;
     } else {
       w.last_wait = WaitBucket::kSemantic;
+      // kinds with a dedicated ledger reason set it inside
+      // semantic_ready (async_group_wait / gsync)
+      if (stall_on_ && sema.kind != kSemaBulkGroupWait &&
+          sema.kind != kSemaAsyncCopyWait &&
+          sema.kind != kSemaGlobalSync)
+        stall_set(w, "semantic:" +
+                         std::string(stall_kind_name(sema.kind)));
     }
     return false;
   }
-  if (!resource_ready(w, t, svc)) return false;
+  // read_stage_queue v4 W: while the stall count of the warp's last
+  // instruction has not run out the warp is booked on its register /
+  // control wait whatever else (a unit, an admission, the read stage)
+  // holds it in that cycle
+  if (w.control_stall_end > now_ && w.control_floor > now_) {
+    const std::uint64_t reg_w = register_retry(w, t);
+    if (reg_w != kNever) {
+      w.last_wait = WaitBucket::kRegister;
+      if (stall_on_) {
+        std::uint32_t wr = ~0u;
+        const std::string rs = stall_reg_reason(w, t, reg_w, &wr);
+        stall_set(w, rs);
+        stall_arm_origin(w, rs, wr);
+      }
+      w.retry_at = reg_w == kPending ? 0 : reg_w;
+      return false;
+    }
+  }
+  if (!resource_ready(w, t, svc)) {
+    if (stall_on_) stall_wait_priority(w, t);
+    return false;
+  }
+  // mio_basic protocol v3 M3: the group of g in-flight results is
+  // released as a whole -- while the chain's turn frontier is still
+  // ahead an instance with count >= g waits at issue until the
+  // frontier (mio_inflight), where the count is 0.  Only the group
+  // field is looked up before the gate; the turn fields and the
+  // unsupported:mio_return_chain throw are resolved at commit below.
+  const std::uint64_t mio_group = static_cast<std::uint64_t>(
+      MechanismRuntime::field(svc, IT::WARP_INFLIGHT_GROUP, 0.0));
+  if (mio_group > 0) {
+    const double mio_r = MechanismRuntime::field(
+        svc, IT::RETURN_INTERVAL_CYCLES, 0.0);
+    const std::uint64_t mio_chain = static_cast<std::uint64_t>(
+        MechanismRuntime::field(svc, IT::RETURN_CHAIN, 0.0));
+    if (mio_r > 0.0 && mio_chain >= 1 && mio_chain <= 7 &&
+        !(inst.memory_access != kNone32 &&
+          (job_.accesses[inst.memory_access].flags & 0x20))) {
+      auto& c = w.mio_chain[mio_chain];
+      if (static_cast<double>(now_) >= c.free) {
+        c.count = 0;
+      } else if (c.count >= mio_group) {
+        w.last_wait = WaitBucket::kResource;
+        STALL_SET(w, "mio_inflight");
+        if (stall_on_) stall_wait_priority(w, t);
+        w.retry_at = static_cast<std::uint64_t>(std::ceil(c.free - 1e-9));
+        return false;
+      }
+    }
+  }
   // storage.global.store_issue (kind 65): a global / local store cannot
   // issue before its SMSP's previous store's interval has elapsed
   // (lsu_accept protocol v5: STG.32 / .64 / .128 every 3 / 6 / 23
@@ -1305,19 +2129,158 @@ bool Simulator::try_issue(WarpState& w) {
       auto it = store_issue_next_.find((std::uint64_t(w.sm) << 4) | w.smsp);
       if (it != store_issue_next_.end() && it->second > now_) {
         w.last_wait = WaitBucket::kResource;
+        STALL_SET(w, "store_issue_interval");
+        if (stall_on_) stall_wait_priority(w, t);
         w.retry_at = it->second;
         return false;
       }
       break;
     }
   }
+  // instruction.warp_queue (Q3): a member cannot issue while
+  // queue_depth_count entries of its warp are unreleased; it waits
+  // until the first cycle at or after the oldest release.  The wait is
+  // warp_queue:lg when the waiting instruction and every unreleased
+  // entry are global (LDG / STG), warp_queue:mio otherwise.
+  const std::uint64_t queue_row = warp_queue_row(t, inst);
+  if (queue_row != kNone64) {
+    const auto& qf = timing_fields(queue_row);
+    const std::uint64_t depth = static_cast<std::uint64_t>(
+        MechanismRuntime::field(qf, TR::QUEUE_DEPTH_COUNT, 0.0));
+    const double now_d = static_cast<double>(now_);
+    while (!w.queue.empty() && w.queue.front().release <= now_d + 1e-9)
+      w.queue.pop_front();
+    if (depth > 0 && w.queue.size() >= depth) {
+      bool all_global =
+          MechanismRuntime::field(qf, TR::IS_GLOBAL_ENTRY, 0.0) != 0.0;
+      for (const auto& e : w.queue) all_global = all_global && e.is_global;
+      w.last_wait = WaitBucket::kResource;
+      STALL_SET(w, all_global ? "warp_queue:lg" : "warp_queue:mio");
+      if (stall_on_) stall_wait_priority(w, t);
+      w.retry_at = static_cast<std::uint64_t>(
+          std::ceil(w.queue.front().release - 1e-9));
+      return false;
+    }
+    // S2: the SM's own bound over the unreleased entries of all warps
+    const std::uint64_t sm_depth = static_cast<std::uint64_t>(
+        MechanismRuntime::field(qf, TR::SM_DEPTH_COUNT, 0.0));
+    if (sm_depth > 0) {
+      if (sm_queue_.size() <= w.sm) sm_queue_.resize(w.sm + 1);
+      auto& sq = sm_queue_[w.sm];
+      while (!sq.empty() && sq.top() <= now_d + 1e-9) sq.pop();
+      if (sm_wait_q_.size() <= w.sm) sm_wait_q_.resize(w.sm + 1);
+      auto& wq = sm_wait_q_[w.sm];
+      const bool full = sq.size() >= sm_depth;
+      const bool head = !wq.empty() && wq.front() == w.warp_index;
+      if (full || (!wq.empty() && !head)) {
+        if (std::find(wq.begin(), wq.end(), w.warp_index) == wq.end())
+          wq.push_back(w.warp_index);
+        bool all_global =
+            MechanismRuntime::field(qf, TR::IS_GLOBAL_ENTRY, 0.0) != 0.0;
+        for (const auto& e : w.queue)
+          all_global = all_global && e.is_global;
+        w.last_wait = WaitBucket::kResource;
+        STALL_SET(w, all_global ? "warp_queue:lg" : "warp_queue:mio");
+        if (stall_on_) stall_wait_priority(w, t);
+        w.queue_deferred = !head;
+        w.retry_at = full ? static_cast<std::uint64_t>(
+                                std::ceil(sq.top() - 1e-9))
+                          : now_ + 1;
+        return false;
+      }
+      // the head passes the bound here; a later gate (the store buffer
+      // keeps its own first-in first-out list) may still hold it, and
+      // keeping its place in this list would make the two lists wait
+      // for each other
+      if (head) wq.pop_front();
+    }
+  }
+  // warp_queue S4: a global store on the fast path (a member row with
+  // an SM slot, a whole-word store to the line the warp's previous
+  // global store wrote) skips the per-SM store buffer
+  bool fast_store = false;
+  std::uint64_t fast_line = ~0ull;
+  if (queue_row != kNone64 &&
+      MechanismRuntime::field(timing_fields(queue_row),
+                              TR::SM_START_INTERVAL_CYCLES, 0.0) > 0.0)
+    fast_store = store_fast_path(w, inst, &fast_line);
   // register_file.operand_read: while the most recently issued
   // instruction with n > 0 unserved GPR reads has not started its
   // collector service, the SMSP issues nothing further
   if (operand_cfg_.enabled) {
     auto& s = smsps_[w.sm][w.smsp];
-    if (s.coll_svc_start > now_) {
+    if (operand_cfg_.collector == 5) {
+      // read_stage_queue v2 X1: an instruction of a unit that is entered
+      // from the read stage is not issued while stage_admit_count of
+      // them are between their issue and the end of their residence
+      if (const double adm = MechanismRuntime::field(
+              svc, IT::STAGE_ADMIT_COUNT, 0.0);
+          adm > 0.0) {
+        auto& in = s.stage_unit_in;
+        in.erase(std::remove_if(in.begin(), in.end(),
+                                [&](std::uint64_t x) { return x <= now_; }),
+                 in.end());
+        if (in.size() >= static_cast<std::size_t>(adm)) {
+          w.last_wait = WaitBucket::kResource;
+          if (stall_on_) {
+            const std::uint32_t res = service_resource(t, svc, 0);
+            const char* un = res == kNone32 ? nullptr : stall_unit_name(res);
+            stall_set(w, "unit:" + std::string(un ? un : "stage"));
+            stall_wait_priority(w, t);
+          }
+          w.retry_at = *std::min_element(in.begin(), in.end());
+          return false;
+        }
+      }
+      // read_stage_queue v2 S1: nothing issues in a stalled cycle; a
+      // warp that is otherwise ready is held at the dispatch, one whose
+      // stall count or register wait still runs keeps that name
+      if (std::binary_search(s.stalled.begin(), s.stalled.end(), now_) &&
+          register_retry(w, t) == kNever &&
+          !arch_->arch_semantic_blocked(*this, w, inst, sema)) {
+        std::uint64_t r = now_ + 1;
+        for (auto it = std::upper_bound(s.stalled.begin(),
+                                        s.stalled.end(), now_);
+             it != s.stalled.end() && *it == r; ++it)
+          ++r;
+        w.last_wait = WaitBucket::kResource;
+        STALL_SET(w, "operand_collector");
+        if (stall_on_) stall_wait_priority(w, t);
+        w.retry_at = r;
+        return false;
+      }
+    } else if (operand_cfg_.collector == 4) {
+      // P3'': nothing issues while queue_entries entries (one per
+      // instruction with unserved reads) are not through
+      auto& pd = s.pend;
+      pd.erase(std::remove_if(pd.begin(), pd.end(),
+                              [&](std::uint64_t x) { return x <= now_; }),
+               pd.end());
+      if (pd.size() >= operand_cfg_.queue_entries) {
+        std::vector<std::uint64_t> tmp(pd);
+        const std::size_t kth = tmp.size() - operand_cfg_.queue_entries;
+        std::nth_element(tmp.begin(), tmp.begin() + kth, tmp.end());
+        w.last_wait = WaitBucket::kResource;
+        STALL_SET(w, "operand_collector");
+        if (stall_on_) stall_wait_priority(w, t);
+        w.retry_at = tmp[kth];
+        return false;
+      }
+    } else if (operand_cfg_.collector == 3) {
+      // P3: nothing issues while queue_entries earlier instructions of
+      // the SMSP are not through (the oldest of the last Q is first)
+      if (s.ring_n == operand_cfg_.queue_entries &&
+          s.through_ring[s.ring_pos] > now_) {
+        w.last_wait = WaitBucket::kResource;
+        STALL_SET(w, "operand_collector");
+        if (stall_on_) stall_wait_priority(w, t);
+        w.retry_at = s.through_ring[s.ring_pos];
+        return false;
+      }
+    } else if (s.coll_svc_start > now_) {
       w.last_wait = WaitBucket::kResource;
+      STALL_SET(w, "operand_collector");
+      if (stall_on_) stall_wait_priority(w, t);
       w.retry_at = s.coll_svc_start;
       return false;
     }
@@ -1339,7 +2302,7 @@ bool Simulator::try_issue(WarpState& w) {
       }
       for (std::uint32_t b = 0; b < NO_BARRIER; ++b)
         if ((t.scoreboard_wait_mask & (1u << b)) &&
-            w.barrier_free[b] > now_)
+            barrier_effective(w, b, now_) > now_)
           fprintf(stderr,
                   "DBG_INST %llu fail@ %llu barrier_free sb%u=%llu "
                   "wr=%u\n",
@@ -1358,12 +2321,23 @@ bool Simulator::try_issue(WarpState& w) {
               (unsigned long long)w.retry_at);
     }
     w.last_wait = WaitBucket::kRegister;
-    w.retry_at = reg_r;
+    if (stall_on_) {
+      std::uint32_t wr = ~0u;
+      const std::string rs = stall_reg_reason(w, t, reg_r, &wr);
+      stall_set(w, rs);
+      stall_arm_origin(w, rs, wr);
+    }
+    // kPending (a wait result whose release is not yet fixed) is an
+    // event wait, not a future cycle: contribute nothing to time
+    // advance; the kWake enqueued by mbarrier_phase_complete marks
+    // the SMSP for the resolved cycle
+    w.retry_at = reg_r == kPending ? 0 : reg_r;
     return false;
   }
   if (auto it = sm_issue_block_until_.find(w.sm);
       it != sm_issue_block_until_.end() && it->second > now_) {
     w.last_wait = WaitBucket::kResource;
+    STALL_SET(w, "sm_issue_block");
     w.retry_at = it->second;
     return false;
   }
@@ -1390,12 +2364,18 @@ bool Simulator::try_issue(WarpState& w) {
         arch_->memory_queue_retry(w.sm, w.smsp, now_);
     if (mq_r) {
       w.last_wait = WaitBucket::kResource;
+      STALL_SET(w, "memory_queue");
       w.retry_at = (mq_r == ~0ull ? 0 : mq_r);
       return false;
     }
   }
   if (!arch_->instance_ready(*this, w, inst, sema)) {
     w.last_wait = WaitBucket::kSemantic;
+    if (stall_on_) {
+      const char* d = arch_->stall_detail();
+      stall_set(w, "arch:" +
+                   std::string(d ? d : "instance_ready"));
+    }
     return false;
   }
   // co-resident dependent penalty (hopper wgmma C4): while another
@@ -1406,6 +2386,7 @@ bool Simulator::try_issue(WarpState& w) {
       max_source_reg_ready(w, t) == now_ &&
       (w.dep_penalty_toggle ^= 1)) {
     w.last_wait = WaitBucket::kRegister;
+    STALL_SET(w, "coresident_penalty");
     w.retry_at = now_ + 1;
     return false;
   }
@@ -1413,6 +2394,20 @@ bool Simulator::try_issue(WarpState& w) {
   std::uint64_t result_lat = static_cast<std::uint64_t>(
       std::max(0.0, MechanismRuntime::field(
           svc, IT::RESULT_LATENCY_CYCLES, 1.0)));
+  // stall-ledger naming candidate: which mechanism contributed the
+  // value that ends up as this instruction's binding control floor
+  // (0 = none / stall field; 1 = taken-branch envelope, 2 = YIELD,
+  // 3 = BSYNC).  Checked against the final floor below
+  std::uint8_t ctl_kind = 0;
+  std::uint64_t ctl_val = 0;
+  std::uint32_t ctl_mech = 0;   // reason id for ctl_kind 4
+  std::uint32_t br_hold = 0, br_fresolve = 0, br_resolve = 0,
+                br_base_refetch = 0, br_fres_reason = 0;
+  bool br_redispatch = false;
+  std::uint64_t br_split_pc = 0;
+  std::uint32_t br_split_hold = 0, br_split_fresolve = 0,
+                br_split_resolve = 0, br_split_refetch = 0;
+  bool br_split_is_brx = false;
   // failed polls (§13.3.6) carry no result latency — their predicate
   // is consumed by the retry whose timing is the suspension / wake
   // model; a stale one (phase already released on the simulated
@@ -1437,13 +2432,39 @@ bool Simulator::try_issue(WarpState& w) {
   if (gsync_failed_poll) result_lat = 0;
   // fence-family ops have no destination register: their service result
   // is the warp's own next-issue floor (MEMBAR/FENCE block the warp in
-  // order until complete; k_fence definition).  Other no-destination
-  // classes keep the register/barrier-only path.
-  if (t.destination_count == 0 && result_lat > 1) {
-    const std::string_view cls = job_.strings.c_str() + t.operation_class;
-    if (cls.rfind("MEMBAR", 0) == 0 || cls.rfind("FENCE", 0) == 0 ||
-        cls == "YIELD")
+  // order until complete; k_fence definition).  BSYNC joins them
+  // (branch_basic v2 R2): every BSYNC instance is floored whether or
+  // not its template names the B register as a destination.  Other
+  // no-destination classes keep the register/barrier-only path.
+  const std::string_view cls = job_.strings.c_str() + t.operation_class;
+  const bool is_proxy_fence =
+      (sema.kind == kSemaDescriptorVisibility && sema.field[0] == 5) ||
+      cls == "FENCE.VIEW.ASYNC.S";
+  const bool proxy_fence_wb =
+      is_proxy_fence && t.scoreboard_write < NO_BARRIER;
+  if (result_lat > 1) {
+    if (cls.rfind("BSYNC", 0) == 0 ||
+        (!proxy_fence_wb && t.destination_count == 0 &&
+         (cls.rfind("MEMBAR", 0) == 0 || cls.rfind("FENCE", 0) == 0 ||
+          cls == "YIELD"))) {
       w.control_floor = std::max(w.control_floor, now_ + result_lat);
+      // stall-ledger naming: remember a YIELD / BSYNC service floor as
+      // the control-kind candidate; which candidate bound the final
+      // floor is decided once all of this instruction's floors are in
+      if (cls.rfind("BSYNC", 0) == 0) {
+        ctl_kind = 3;
+        ctl_val = now_ + result_lat;
+      } else if (cls == "YIELD") {
+        ctl_kind = 2;
+        ctl_val = now_ + result_lat;
+      } else if (stall_on_) {
+        if (const std::uint32_t id = stall_membar_reason(t)) {
+          ctl_kind = 4;
+          ctl_val = now_ + result_lat;
+          ctl_mech = id;
+        }
+      }
+    }
   }
   const std::uint64_t completion_lat = static_cast<std::uint64_t>(
       std::max<double>(result_lat,
@@ -1528,7 +2549,7 @@ bool Simulator::try_issue(WarpState& w) {
     const auto& sma = job_.accesses[inst.memory_access];
     const std::uint32_t sspace = sma.flags & 0x7;
     const std::uint32_t sakind = sma.flags & 0x1C0;
-    if (sspace == 0 && sakind == 0x40) {
+    if (sspace == 0 && sakind == 0x40 && !fast_store) {
       const std::uint64_t block =
           mem_.store_issue_block(w.sm, now_);
       if (store_gate_q_.size() <= w.sm) store_gate_q_.resize(w.sm + 1);
@@ -1544,14 +2565,77 @@ bool Simulator::try_issue(WarpState& w) {
         }
         tele_[kTeleStoreBufferStallCycles] += full ? block - now_ : 1;
         w.last_wait = WaitBucket::kResource;
+        STALL_SET(w, "store_buffer");
         w.retry_at = full ? block : now_ + 1;
         return false;
       }
       if (head) q.pop_front();
     }
   }
+  // memory.constant_cache uniform cold-hold: a uniform-path
+  // constant access whose line is not resident in this SM's
+  // constant cache -- or whose fill is still in flight -- holds
+  // at issue until the fill is ready; its result is ready at issue.
+  // Two model variants gate this: kernel_start v2 (both hold
+  // fields present, any uniform constant template) and
+  // constant_paths v1 C4 (both first-touch fields present and the
+  // template has no write barrier).  Last gate before commit: the
+  // fill it starts cannot be undone by a later verdict, and
+  // re-evaluation while the fill is in flight only sees the
+  // in-flight line.
+  if ((mem_cfg_.const_paths()
+           ? (t.scoreboard_write == 0xFF || t.scoreboard_write >= NO_BARRIER)
+           : (mem_cfg_.const_ubank0_hold >= 0.0 &&
+              mem_cfg_.const_uhold >= 0.0)) &&
+      inst.memory_access != kNone32 && !gsync_failed_poll) {
+    const auto& ma = job_.accesses[inst.memory_access];
+    if ((ma.flags & 0x7) == 3 && (ma.flags & 0x10)) {
+      const auto* secs = job_.sectors.data() + ma.sector_begin;
+      std::uint8_t hold_class = 0;
+      const std::uint64_t ready = mem_.constant_uniform_hold(
+          w.sm, w.warp_index, now_,
+          ma.sector_count ? secs[0].address : 0, &hold_class,
+          w.const_hold_instance != w.next_instance,
+          const_gpc(w.sm),
+          sm_resident_warps_[w.sm],
+          sm_occupied_smsps(w.sm));
+      if (ready > now_) {
+        if (w.const_hold_instance != w.next_instance) {
+          w.const_hold_instance = w.next_instance;
+          w.const_hold_class = hold_class;
+        }
+        w.last_wait = WaitBucket::kResource;
+        STALL_SET(w, "constant_hold");
+        w.retry_at = ready;
+        return false;
+      }
+    }
+  }
   // commit issue
   ++out_.issued;
+  if (stall_on_) {
+    stall_set(w, "issued");
+    auto& e = stall_acc_[{w.stall_pc, w.stall_reason}];
+    // the issue cycle [now, now+1) is excluded from the wait-bucket
+    // interval (wait_mark = now+1); the ledger charges it here so
+    // every resident cycle is covered exactly once
+    ++e.cycles;
+    ++e.events;
+    ++w.stall_resident_cycles;
+    if (w.stall_first_resident == ~0ull)
+      w.stall_first_resident = now_;
+    // this key is already counted: flush_wait must not open a new
+    // event for the span that follows this issue
+    w.stall_open_pc = w.stall_pc;
+    w.stall_open_reason = w.stall_reason;
+    // transition (previous issued pc -> this pc) and the per-warp
+    // conservation fields
+    if (w.stall_has_issue)
+      ++stall_trans_[{w.stall_prev_issue_pc, w.stall_pc}];
+    w.stall_prev_issue_pc = w.stall_pc;
+    w.stall_has_issue = true;
+    w.stall_last_issue = now_;
+  }
   clear_unit_waiter(w);
   if (cta_first_issue_.size() != job_.ctas.size()) {
     cta_first_issue_.assign(job_.ctas.size(), kNone64);
@@ -1574,9 +2658,14 @@ bool Simulator::try_issue(WarpState& w) {
   // registers and the write barrier are released below at
   // data_ready (§data-ready).
   if (t.scoreboard_read != 0xFF && t.scoreboard_read < NO_BARRIER)
-    w.barrier_free[t.scoreboard_read] = now_;
+    raise_barrier(w, t.scoreboard_read, now_, /*is_read=*/true);
   // resource instance: initiation interval per copy + inflight record
   for (std::uint32_t which = 0; which < 2; ++which) {
+    // read_stage_queue v2 X1: the unit is entered from the read stage
+    if (which == 0 && operand_cfg_.enabled &&
+        operand_cfg_.collector == 5 &&
+        MechanismRuntime::field(svc, IT::STAGE_ADMIT_COUNT, 0.0) > 0.0)
+      continue;
     const std::uint32_t res = service_resource(t, svc, which);
     if (res == kNone32) continue;
     const auto dit = res_def_.find(res);
@@ -1590,12 +2679,18 @@ bool Simulator::try_issue(WarpState& w) {
       case SCOPE_CLUSTER: owner = w.cta; break;
       default:         owner = 0; break;
     }
+    const bool frozen5 = operand_cfg_.enabled &&
+                         operand_cfg_.collector == 5 &&
+                         d.scope == SCOPE_SMSP;
     // pick the copy that admits earliest
     ResourceState* best = nullptr;
     std::uint64_t best_ready = ~0ull;
     for (std::uint64_t copy = 0; copy < d.copies; ++copy) {
       auto& r = resource_state(res, copy, owner, d);
-      std::uint64_t ready = std::max(now_, r.next_free);
+      std::uint64_t ready = std::max(
+          now_, frozen5 ? frozen_end(smsps_[w.sm][w.smsp], r.grant,
+                                     r.next_free)
+                        : r.next_free);
       if (cap)
         ready = capacity_ready(r.completions, cap, ready);
       if (ready < best_ready) { best_ready = ready; best = &r; }
@@ -1604,6 +2699,9 @@ bool Simulator::try_issue(WarpState& w) {
     // unit copy admits its next instruction issue_interval later
     best->next_free = now_ + accumulate_spacing(issue_interval,
                                                 best->spacing_residual);
+    // S3 holds for start intervals of two cycles or more (where it was
+    // measured); a one-cycle unit's fractional residual is not frozen
+    best->grant = issue_interval >= 1.5 ? now_ : best->next_free;
     if (policy_.unit_grant_lwf)
       unit_waiters_[(std::uint64_t(res) << 32) | owner].last_grant =
           w.warp_index;
@@ -1631,17 +2729,23 @@ bool Simulator::try_issue(WarpState& w) {
   // .reuse-flagged issue uses the reuse floor, and while the op
   // sources A from registers (rs) every other issue pays an extra
   // read cycle and issue cycle
-  const auto sp = arch_->issue_steal(*this, w);
+  const auto sp = arch_->issue_steal(*this, w, t);
+  std::uint64_t stage_shift = 0;
+  // collector 5 X1: cycles the unit start lies behind the read stage
+  std::uint64_t stage_unit_delay = 0;
   const std::uint64_t steal = sp.floor;
   std::uint64_t floor_eff = steal;
   if (operand_cfg_.enabled) {
+    if (operand_cfg_.collector == 5) floor_eff = 0;
     auto& s = smsps_[w.sm][w.smsp];
     const std::uint64_t R = operand_cfg_.reads_per_cycle;
     const bool served_ok =
-        !steal && s.has_last && s.last_issued == w.warp_index;
+        (operand_cfg_.collector == 5 || !steal) &&
+        s.has_last && s.last_issued == w.warp_index;
     bool has_reuse = false;
     bool any_served = false;
     std::uint64_t n = 0;
+    std::uint64_t nb[2] = {0, 0};
     for (std::uint32_t i = 0; i < t.source_count; ++i) {
       const auto& ref = job_.register_refs[t.source_begin + i];
       const std::uint32_t rid = reg_id(ref), rfl = reg_flags(ref);
@@ -1664,10 +2768,269 @@ bool Simulator::try_issue(WarpState& w) {
             break;
           }
         }
-        if (!dup) ++n;
+        if (!dup) { ++n; ++nb[rr & 1]; }
       }
     }
-    if (n > 0) {
+    if (operand_cfg_.collector == 5) {
+      // read_stage_queue v2 S1 / S2 / S4: the instruction's micro-ops
+      // reach the end of the pipe read_latency unstalled cycles after
+      // the issue; a micro-op occupies the stage c = its fuller bank's
+      // reads (at least 1) cycles ending with its last read and enters
+      // when each bank's reads can finish by then; a second micro-op
+      // follows the first by the unit's start interval.  The cycles it
+      // waits at the end of the pipe are stalled cycles of the SMSP
+      std::uint32_t uops = 1;
+      {
+        bool pair_dst = false;
+        for (std::uint32_t i = 0; i < t.destination_count; ++i)
+          if (reg_flags(job_.register_refs[t.destination_begin + i]) & 2)
+            pair_dst = true;
+        const double pu = pair_dst
+            ? MechanismRuntime::field(
+                  svc, IT::PAIR_DESTINATION_STAGE_MICRO_OPS, 0.0)
+            : 0.0;
+        const double su =
+            MechanismRuntime::field(svc, IT::STAGE_MICRO_OPS, 0.0);
+        if (pu > 0.0) uops = static_cast<std::uint32_t>(pu);
+        else if (su > 0.0) uops = static_cast<std::uint32_t>(su);
+        if (uops > 2) uops = 2;
+      }
+      const double xadm =
+          MechanismRuntime::field(svc, IT::STAGE_ADMIT_COUNT, 0.0);
+      // X2: this instruction's unit gives up dispatch slots to the
+      // starts of a stage-entered unit
+      const bool slot_user =
+          s.stage_slot_res != kNone32 && !s.stage_slots.empty() &&
+          service_resource(t, svc, 0) == s.stage_slot_res;
+      if (n > 0 || uops > 1 || xadm > 0.0 || steal) {
+        // registers of micro-op k: every unserved single source, and of
+        // an unserved pair source its low register (k = 0) or its high
+        // one (k = 1); one micro-op reads both
+        auto count = [&](std::uint32_t k, std::uint64_t out[2]) {
+          std::uint32_t seen[16];
+          std::uint32_t ns = 0;
+          out[0] = out[1] = 0;
+          for (std::uint32_t i = 0; i < t.source_count; ++i) {
+            const auto& ref = job_.register_refs[t.source_begin + i];
+            const std::uint32_t rid = reg_id(ref), rfl = reg_flags(ref);
+            if (rid >= 256) continue;
+            if ((rfl & 1) && served_ok) continue;
+            const bool pr = (rfl & 2) != 0;
+            const std::uint32_t lo = (pr && uops > 1 && k == 1) ? rid + 1
+                                                                : rid;
+            const std::uint32_t hi =
+                (pr && !(uops > 1 && k == 0)) ? rid + 1 : rid;
+            for (std::uint32_t rr = lo; rr <= hi; ++rr) {
+              bool dup = false;
+              for (std::uint32_t j = 0; j < ns; ++j)
+                if (seen[j] == rr) { dup = true; break; }
+              if (dup) continue;
+              if (ns < 16) seen[ns++] = rr;
+              ++out[rr & 1];
+            }
+          }
+        };
+        const std::uint64_t arr =
+            frozen_end(s, now_, now_ + operand_cfg_.read_latency);
+        if (!s.stage_stays.empty()) {
+          // X3: a slot of a start from the stage is dropped when an
+          // instruction waits for that unit in its cycle (this one
+          // counts if it reaches the stage then and its unit is taken)
+          std::uint64_t own_free = 0;
+          if (xadm > 0.0) {
+            const std::uint32_t res = service_resource(t, svc, 0);
+            const auto dit = res == kNone32 ? res_def_.end()
+                                            : res_def_.find(res);
+            if (dit != res_def_.end())
+              own_free = resource_state(
+                             res, 0, (std::uint64_t(w.sm) << 4) | w.smsp,
+                             dit->second).next_free;
+          }
+          auto& st = s.stage_stays;
+          for (std::size_t q = 0; q < st.size();) {
+            if (st[q].cycle > arr) { ++q; continue; }
+            bool dropped = false;
+            if (st[q].direct) {
+              for (const auto& [a, b2] : s.stage_hold)
+                if (a <= st[q].cycle && st[q].cycle < b2) dropped = true;
+              if (xadm > 0.0 && arr == st[q].cycle && own_free > arr)
+                dropped = true;
+            }
+            if (!dropped)
+              for (std::uint32_t b = 0; b < 2; ++b)
+                if (st[q].banks & (1u << b))
+                  s.port_free[b] =
+                      std::max(s.port_free[b], st[q].cycle) + 1;
+            st.erase(st.begin() + q);
+          }
+        }
+        std::uint64_t e0 = std::max(arr, s.door_last + 1);
+        std::uint64_t e = e0;
+        // the reads of a second micro-op follow the first's reads (its
+        // entry waits for the unit): the cycle the first's reads end
+        std::uint64_t read_from = 0;
+        for (std::uint32_t k = 0; k < uops; ++k) {
+          std::uint64_t m[2];
+          count(k, m);
+          if (steal) {
+            std::uint64_t extra = 0;
+            if (k == 0 && sp.rs && (w.rs_toggle ^= 1)) extra = 1;
+            const std::uint64_t ii_int = std::max<std::uint64_t>(
+                1, static_cast<std::uint64_t>(issue_interval + 0.5));
+            const std::uint64_t d =
+                std::max<std::uint64_t>(m[0] + m[1], sp.floor * ii_int) +
+                extra;
+            e = std::max({e0, s.port_free[0], s.port_free[1]});
+            s.port_free[0] = s.port_free[1] = e + d;
+          } else {
+            const std::uint64_t c =
+                std::max<std::uint64_t>({m[0], m[1], 1});
+            e = e0;
+            for (std::uint32_t b = 0; b < 2; ++b)
+              if (m[b] && s.port_free[b] + m[b] > e + c)
+                e = s.port_free[b] + m[b] - c;
+            const std::uint64_t rb = k ? std::min(read_from, e) : e;
+            for (std::uint32_t b = 0; b < 2; ++b)
+              if (m[b]) s.port_free[b] = std::max(rb, s.port_free[b]) + m[b];
+            read_from = e + c;
+            // X2': a slot in the cycle this micro-op would leave the
+            // stage for the unit keeps it there a cycle longer; whether
+            // the slot is dropped (X3) is known when the next reader
+            // arrives
+            if (slot_user && (m[0] || m[1]))
+              for (std::size_t q = 0; q < s.stage_slots.size(); ++q)
+                if (s.stage_slots[q].first == e + c) {
+                  s.stage_stays.push_back(SmspState::Stay{
+                      e + c, s.stage_slots[q].second,
+                      static_cast<std::uint8_t>((m[0] ? 1 : 0) |
+                                                (m[1] ? 2 : 0))});
+                  s.stage_slots.erase(s.stage_slots.begin() + q);
+                  break;
+                }
+          }
+          e0 = e + std::max<std::uint64_t>(
+                       1, static_cast<std::uint64_t>(issue_interval + 0.5));
+        }
+        mark_stalled(s, arr, e);
+        s.door_last = e;
+        if (xadm > 0.0) {
+          // X1 / X2: the unit starts at the stage when it can, else the
+          // instruction waits beside the stage; each start takes one
+          // dispatch slot of stage_slot_resource
+          const std::uint32_t res = service_resource(t, svc, 0);
+          const auto dit = res == kNone32 ? res_def_.end()
+                                          : res_def_.find(res);
+          std::uint64_t unit_free = 0;
+          ResourceState* ur = nullptr;
+          if (dit != res_def_.end()) {
+            ur = &resource_state(res, 0,
+                                 (std::uint64_t(w.sm) << 4) | w.smsp,
+                                 dit->second);
+            unit_free = ur->next_free;
+          }
+          const std::uint64_t start = std::max(e, unit_free);
+          const bool direct = start == e;
+          if (ur) {
+            ur->next_free = start + std::max<std::uint64_t>(
+                1, static_cast<std::uint64_t>(issue_interval + 0.5));
+            ur->grant = ur->next_free;  // unit time is not frozen
+          }
+          const auto fld = [&](std::uint32_t id) {
+            return static_cast<std::uint64_t>(
+                std::max(0.0, MechanismRuntime::field(svc, id, 0.0)));
+          };
+          s.stage_slots.emplace_back(
+              start + fld(direct ? IT::STAGE_SLOT_DIRECT_CYCLES
+                                 : IT::STAGE_SLOT_PARKED_CYCLES),
+              direct);
+          if (!direct) s.stage_hold.emplace_back(e, start);
+          s.stage_unit_in.push_back(start +
+                                    fld(IT::STAGE_RESIDENCE_CYCLES));
+          const double sr = MechanismRuntime::field(
+              svc, IT::STAGE_SLOT_RESOURCE, -1.0);
+          s.stage_slot_res = sr < 0 || sr >= kNone32
+                                 ? kNone32
+                                 : static_cast<std::uint32_t>(sr);
+          stage_unit_delay = start - (now_ + operand_cfg_.read_latency);
+          // slots and waits far behind the stage are never met again
+          const std::uint64_t keep = e > 64 ? e - 64 : 0;
+          auto& sl = s.stage_slots;
+          sl.erase(std::remove_if(sl.begin(), sl.end(),
+                                  [&](const auto& x) {
+                                    return x.first < keep;
+                                  }),
+                   sl.end());
+          auto& hd = s.stage_hold;
+          hd.erase(std::remove_if(hd.begin(), hd.end(),
+                                  [&](const auto& x) {
+                                    return x.second < keep;
+                                  }),
+                   hd.end());
+        }
+      }
+    } else if (operand_cfg_.collector == 4) {
+      // P1 / P2'': the instruction reaches the read stage read_latency
+      // after issue and one cycle behind its warp's previous one; with
+      // reads it reaches it when the last of its banks starts reading
+      // (ports in issue order) and is through when the last read is done
+      const std::uint64_t cand =
+          std::max<std::uint64_t>(now_ + operand_cfg_.read_latency,
+                                  w.prev_stage + 1);
+      std::uint64_t stage = cand, through = cand;
+      if (n > 0 && steal) {
+        std::uint64_t extra = 0;
+        if (sp.rs && (w.rs_toggle ^= 1)) extra = 1;
+        floor_eff = has_reuse ? sp.reuse_floor : sp.floor;
+        floor_eff += extra;
+        const std::uint64_t begin =
+            std::max({cand, s.port_free[0], s.port_free[1]});
+        s.port_free[0] = s.port_free[1] = begin + n + extra;
+        stage = begin;
+        through = s.port_free[0];
+      } else if (n > 0) {
+        stage = 0;
+        through = 0;
+        for (std::uint32_t b = 0; b < 2; ++b) {
+          if (!nb[b]) continue;
+          const std::uint64_t begin = std::max(cand, s.port_free[b]);
+          s.port_free[b] = begin + nb[b];
+          stage = std::max(stage, begin);
+          through = std::max(through, s.port_free[b]);
+        }
+      }
+      w.prev_stage = stage;
+      stage_shift = stage - now_ - operand_cfg_.read_latency;
+      if (n > 0) s.pend.push_back(through);
+    } else if (operand_cfg_.collector == 3) {
+      // P1 / P2: one read per parity bank per cycle in issue order,
+      // reads start read_latency after issue; the instruction is
+      // through when its reads are done, in issue order
+      const std::uint64_t base = now_ + operand_cfg_.read_latency;
+      std::uint64_t through = base;
+      std::uint64_t extra = 0;
+      if (n > 0 && steal) {
+        if (sp.rs && (w.rs_toggle ^= 1)) extra = 1;
+        floor_eff = has_reuse ? sp.reuse_floor : sp.floor;
+        floor_eff += extra;
+        const std::uint64_t begin =
+            std::max({base, s.port_free[0], s.port_free[1]});
+        s.port_free[0] = s.port_free[1] = begin + n + extra;
+        through = std::max(through, s.port_free[0]);
+      } else {
+        for (std::uint32_t b = 0; b < 2; ++b) {
+          if (!nb[b]) continue;
+          s.port_free[b] = std::max(base, s.port_free[b]) + nb[b];
+          through = std::max(through, s.port_free[b]);
+        }
+      }
+      through = std::max(through, s.last_through);
+      s.last_through = through;
+      if (s.through_ring.empty())
+        s.through_ring.assign(operand_cfg_.queue_entries, 0);
+      s.through_ring[s.ring_pos] = through;
+      s.ring_pos = (s.ring_pos + 1) % operand_cfg_.queue_entries;
+      if (s.ring_n < operand_cfg_.queue_entries) ++s.ring_n;
+    } else if (n > 0) {
       const bool fresh = steal ||
                          (s.coll_warp != w.warp_index) || any_served ||
                          (s.coll_slot_end % R == 0);
@@ -1686,11 +3049,184 @@ bool Simulator::try_issue(WarpState& w) {
       s.coll_warp = w.warp_index;
     }
   }
-  std::uint64_t finish_cycle = now_ + completion_lat;
+  std::uint64_t finish_cycle = now_ + completion_lat + stage_unit_delay;
+  // synchronization.mbarrier (sync_basic v5 R2): one SYNCS server per
+  // SM; a SYNCS-class instruction carrying an mbarrier_arrive /
+  // mbarrier_wait row takes a turn at issue (known failed polls take
+  // none): service_start = max(issue cycle, server_free), server_free
+  // = service_start + service_interval_cycles.  Issue is never
+  // delayed; the arrive's effects are dated at service_start
+  // (syncs_service_cycle_, consumed by on_semantic_issue) and a wait's
+  // result latency counts from it.
+  const std::string_view op_cls =
+      job_.strings.c_str() + t.operation_class;
+  const bool syncs_row =
+      (sema.kind == kSemaMbarrierArrive ||
+       (sema.kind == kSemaMbarrierWait &&
+        !failed_poll(w.next_instance, sema))) &&
+      op_cls.rfind("SYNCS", 0) == 0;
+  syncs_service_cycle_ = now_;
+  if (syncs_row) {
+    const double si = syncs_service_interval();
+    if (si > 0.0) {
+      if (w.sm >= syncs_server_free_.size())
+        syncs_server_free_.resize(w.sm + 1, 0.0);
+      const double start_d =
+          std::max(static_cast<double>(now_), syncs_server_free_[w.sm]);
+      syncs_server_free_[w.sm] = start_d + si;
+      syncs_service_cycle_ =
+          static_cast<std::uint64_t>(std::ceil(start_d - 1e-9));
+    }
+  }
+  // mio_basic protocol v3 (M1/M2): the turn is taken at issue, in
+  // issue order: turn_start = max(issue cycle, the warp's chain_free
+  // (r > 0), the SM-class server_free (q > 0)); then chain_free =
+  // turn_start + r and server_free = turn_start + q.  The three times
+  // keep their fractions; a whole-cycle view takes the ceiling.
+  // A remote shared-memory access (flag 0x20) takes no turn; a
+  // predicated-off instance resolves to the predicated_on=0 leaf and
+  // carries none of these fields.
+  const double mio_r = MechanismRuntime::field(
+      svc, IT::RETURN_INTERVAL_CYCLES, 0.0);
+  const double mio_q = MechanismRuntime::field(
+      svc, IT::SM_SERVICE_INTERVAL_CYCLES, 0.0);
+  const std::uint64_t mio_chain = static_cast<std::uint64_t>(
+      MechanismRuntime::field(svc, IT::RETURN_CHAIN, 0.0));
+  if (mio_r > 0.0 && (mio_chain < 1 || mio_chain > 7))
+    throw EngineError("unsupported:mio_return_chain (" +
+                      std::to_string(mio_chain) + ")");
+  const bool mio_turn =
+      (mio_r > 0.0 || mio_q > 0.0) &&
+      !(inst.memory_access != kNone32 &&
+        (job_.accesses[inst.memory_access].flags & 0x20));
+  std::uint64_t turn_start = now_;
+  if (mio_turn) {
+    auto* c = mio_r > 0.0 ? &w.mio_chain[mio_chain] : nullptr;
+    const double eligible =
+        std::max(static_cast<double>(now_), c ? c->free : 0.0);
+    double start_d = eligible;
+    // M2 (protocol v4): the server holds the intervals it has
+    // granted; a new turn takes the earliest interval of length q at
+    // or after eligible that overlaps none of them, so the cycles
+    // between one warp's turns serve other warps.  Granted intervals
+    // that end at or before the current cycle are forgotten.
+    if (mio_q > 0.0) {
+      auto& busy = mio_server_busy_[(std::uint64_t(w.sm) << 32) |
+                                    t.operation_class];
+      while (!busy.empty() &&
+             busy.front().second <=
+                 static_cast<double>(now_) + 1e-9)
+        busy.erase(busy.begin());
+      double t = eligible;
+      for (const auto& iv : busy) {
+        if (iv.second <= t + 1e-9) continue;
+        if (iv.first >= t + mio_q - 1e-9) break;
+        t = iv.second;
+      }
+      start_d = t;
+      busy.insert(
+          std::lower_bound(
+              busy.begin(), busy.end(),
+              std::pair<double, double>{start_d, 0.0},
+              [](const std::pair<double, double>& a,
+                 const std::pair<double, double>& b) {
+                return a.first < b.first;
+              }),
+          {start_d, start_d + mio_q});
+    }
+    if (c) {
+      if (static_cast<double>(now_) >= c->free) c->count = 0;
+      c->free = start_d + mio_r;
+      if (mio_group > 0) ++c->count;
+    }
+    turn_start =
+        static_cast<std::uint64_t>(std::ceil(start_d - 1e-9));
+    finish_cycle = std::max(finish_cycle,
+                            turn_start + completion_lat);
+  }
+  // instruction.warp_queue (Q2 / Q4): the member becomes an entry of
+  // its warp's queue; the release server starts it after the first
+  // service latency (start_latency_cycles + start_interval_ratio * r)
+  // or when it is free, whichever is later, and keeps the fractions.  A
+  // row with has_chain_turn also takes a turn of r in the warp's return
+  // chain 1 (the frontier later loads start from); the instruction's
+  // own result / completion times are not changed.
+  double queue_release = -1.0, queue_result_after = 0.0,
+         queue_read_after = 0.0;
+  bool queue_l1_served = false;
+  if (queue_row != kNone64) {
+    const auto& qf = timing_fields(queue_row);
+    const double qr = MechanismRuntime::field(
+        qf, TR::RELEASE_INTERVAL_CYCLES, 0.0);
+    double qstart = std::max(
+        w.queue_free,
+        static_cast<double>(now_) +
+            MechanismRuntime::field(qf, TR::START_LATENCY_CYCLES, 0.0) +
+            MechanismRuntime::field(qf, TR::START_INTERVAL_RATIO, 0.0) *
+                qr);
+    // S1: the release starts in a free slot of length a of the
+    // (SM, operation class) server (granted intervals as mio_basic
+    // v4 M2); an STG takes a slot only on the S4 fast path
+    const bool is_global_store =
+        inst.memory_access != kNone32 &&
+        (job_.accesses[inst.memory_access].flags & 0x7) == 0 &&
+        (job_.accesses[inst.memory_access].flags & 0x1C0) == 0x40;
+    double slot_a = MechanismRuntime::field(
+        qf, TR::SM_START_INTERVAL_CYCLES, 0.0);
+    if (is_global_store && !fast_store) slot_a = 0.0;
+    if (slot_a > 0.0) {
+      auto& busy = queue_server_busy_[(std::uint64_t(w.sm) << 32) |
+                                      t.operation_class];
+      while (!busy.empty() &&
+             busy.front().second <= static_cast<double>(now_) + 1e-9)
+        busy.erase(busy.begin());
+      double ts = qstart;
+      for (const auto& iv : busy) {
+        if (iv.second <= ts + 1e-9) continue;
+        if (iv.first >= ts + slot_a - 1e-9) break;
+        ts = iv.second;
+      }
+      qstart = ts;
+      busy.insert(
+          std::lower_bound(
+              busy.begin(), busy.end(),
+              std::pair<double, double>{qstart, 0.0},
+              [](const std::pair<double, double>& a,
+                 const std::pair<double, double>& b) {
+                return a.first < b.first;
+              }),
+          {qstart, qstart + slot_a});
+    }
+    w.queue_free = qstart + qr;
+    queue_release = w.queue_free;
+    queue_result_after = MechanismRuntime::field(
+        qf, TR::RESULT_AFTER_RELEASE_CYCLES, 0.0);
+    queue_read_after = MechanismRuntime::field(
+        qf, TR::READ_AFTER_RELEASE_CYCLES, 0.0);
+    w.queue.push_back(WarpState::QueueEntry{
+        w.queue_free,
+        MechanismRuntime::field(qf, TR::IS_GLOBAL_ENTRY, 0.0) != 0.0});
+    if (MechanismRuntime::field(qf, TR::SM_DEPTH_COUNT, 0.0) > 0.0) {
+      if (sm_queue_.size() <= w.sm) sm_queue_.resize(w.sm + 1);
+      sm_queue_[w.sm].push(w.queue_free);
+    }
+    if (MechanismRuntime::field(qf, TR::HAS_CHAIN_TURN, 0.0) != 0.0) {
+      if (mio_r > 0.0 || mio_q > 0.0)
+        throw EngineError(
+            "unsupported:warp_queue_chain_turn_with_return_fields (" +
+            std::string(job_.strings.c_str() + t.operation_class) +
+            " carries instruction.service return fields)");
+      auto& c = w.mio_chain[1];
+      c.free = std::max(static_cast<double>(now_), c.free) + qr;
+    }
+  }
   // data_ready: when dependents can consume this instruction's result.
-  // Starts at result latency; a data-producing return (load, constant,
-  // atomic with destination) or bound TIME row completion raises it.
-  std::uint64_t data_ready = now_ + result_lat;
+  // Starts at result latency from the turn start; a data-producing
+  // return (load, constant, atomic with destination) or bound TIME
+  // row completion raises it.
+  std::uint64_t data_ready = turn_start + result_lat + stage_unit_delay;
+  if (syncs_row && sema.kind == kSemaMbarrierWait)
+    data_ready = std::max(data_ready, syncs_service_cycle_ + result_lat);
   const bool dbg = kDebugInst && dbg_inst == w.next_instance;
   if (dbg)
     fprintf(stderr,
@@ -1762,11 +3298,10 @@ bool Simulator::try_issue(WarpState& w) {
           if (loc_n < loc_small.size()) {
             loc_small[loc_n] = s;
           } else {
-            if (loc_big.empty()) {
+            if (loc_big.empty())
               loc_big.assign(loc_small.begin(), loc_small.end());
-              loc_secs = loc_big.data();
-            }
             loc_big.push_back(s);
+            loc_secs = loc_big.data();   // push_back may reallocate
           }
           ++loc_n;
         }
@@ -1778,13 +3313,41 @@ bool Simulator::try_issue(WarpState& w) {
       // shared-space: bank facts + TIME rows only (no cache path);
       // applied below via timing rows.
     } else if (space == 3) {
-      const std::uint64_t cret =
-          mem_.constant(w.sm, w.warp_index, now_,
-                        ns ? secs[0].address : 0,
-                        ns * mem_cfg_.sector_bytes,
-                        (ma.flags & 0x10) != 0);
-      finish_cycle = std::max(finish_cycle, cret);
-      data_ready = std::max(data_ready, cret);
+      std::uint8_t chit = 0xFF;
+      if (w.const_hold_instance == w.next_instance) {
+        // uniform cold-hold access issued at fill-ready: result at
+        // issue, no hit / same-line latency on top; keep the LRU
+        // tick and last-line bookkeeping a hit would have done
+        chit = w.const_hold_class;
+        mem_.constant_post_hold(w.sm, w.warp_index,
+                                ns ? secs[0].address : 0);
+        w.const_hold_instance = kNone64;
+      } else {
+        const std::uint64_t cret =
+            mem_.constant(w.sm, w.warp_index, now_,
+                          ns ? secs[0].address : 0,
+                          ns * mem_cfg_.sector_bytes,
+                          (ma.flags & 0x10) != 0, &chit,
+                          const_gpc(w.sm), sm_resident_warps_[w.sm],
+                          sm_occupied_smsps(w.sm),
+                          // mio_basic protocol v3 M1: the re-read
+                          // term counts from the turn start
+                          mio_turn ? turn_start : now_);
+        finish_cycle = std::max(finish_cycle, cret);
+        data_ready = std::max(data_ready, cret);
+        // constant_paths v1 C4: a vector load without a write
+        // barrier holds nobody, but its outstanding fill is part of
+        // the exit drain
+        if (mem_cfg_.const_paths() && !(ma.flags & 0x10) &&
+            (t.scoreboard_write == 0xFF ||
+             t.scoreboard_write >= NO_BARRIER) &&
+            cret > now_)
+          w.inflight_until = std::max(w.inflight_until, cret);
+      }
+      // stall ledger const suffix: hit / miss / same_line
+      if (stall_on_ && chit != 0xFF)
+        inst_hit_[static_cast<std::uint32_t>(w.next_instance)] =
+            0x40 | chit;
     } else if (store_op) {
       // storage.tma.reduce (kind 81): a reduce's sectors occupy the
       // store port and the shared L2-write service sector_cost_ratio
@@ -1814,12 +3377,32 @@ bool Simulator::try_issue(WarpState& w) {
         for (std::size_t si = 0; si < ns; ++si)
           if (secs[si].lane_mask != 0) { lane_store = true; break; }
       }
+      const bool tma_store =
+          sema.kind == kSemaBulkGroupIssue ||
+          sema.kind == kSemaBulkCopy ||
+          sema.kind == kSemaBulkReduce;
       std::uint64_t fill_done = 0;
+      std::uint64_t store_accept = 0;
+      std::uint64_t store_drain = 0;
       const std::uint64_t sret =
           mem_.store(w.sm, now_, secs, ns, atomic,
                      ns ? secs[0].address : 0, &fill_done,
-                     cost_ratio, lane_store);
+                     cost_ratio, lane_store, fast_store, tma_store,
+                     &store_accept, &store_drain);
       finish_cycle = std::max(finish_cycle, sret);
+      if (lane_store && store_accept > now_)
+        accept_start = std::max(accept_start, store_accept);
+      // exit_drain_basic v1: synchronous global STGs drain per-warp at
+      // EXIT until leaving warp_queue + SM store port / shared L2-write
+      if (lane_store) {
+        const std::uint64_t stg_drain = std::max(
+            store_drain,
+            queue_release > 0.0
+                ? static_cast<std::uint64_t>(std::ceil(queue_release))
+                : now_);
+        if (stg_drain > now_)
+          w.inflight_until = std::max(w.inflight_until, stg_drain);
+      }
       // a local store leaves its expanded lines resident in the SM's
       // L1 (usable this cycle); the store's cost above stays on the
       // unexpanded trace sectors
@@ -1894,12 +3477,26 @@ bool Simulator::try_issue(WarpState& w) {
         finish_cycle = std::max(finish_cycle, ret);
         // plain loads raise data_ready; async_copy / prefetch return
         // through their own semantic objects, not the scoreboard
-        if (akind != 0xC0 && akind != 0x140)
-          data_ready = std::max(data_ready, ret);
+        if (akind != 0xC0 && akind != 0x140) {
+          // warp_queue R1: a member load with a result floor whose
+          // sectors are all served by L1 (hit sectors only: a line
+          // whose fill is still in flight is a miss) has its result at
+          // release + c exactly (applied below); the hierarchy's L1
+          // latency and port time do not set it
+          if (queue_release >= 0.0 && queue_result_after > 0.0 &&
+              akind == 0x0 && space == 0 && use_l1 && ns > 0 &&
+              hl == MemoryHierarchy::HitLevel::l1 && l1o == ns)
+            queue_l1_served = true;
+          else
+            data_ready = std::max(data_ready, ret);
+        }
       }
       if (ax_cache_hit_ < engine_facts_.size())
         engine_facts_[ax_cache_hit_].second =
             static_cast<std::uint64_t>(hl);
+      if (stall_on_)
+        inst_hit_[static_cast<std::uint32_t>(w.next_instance)] =
+            static_cast<std::uint8_t>(hl);
     }
     // TIME rows (3-2 bound kinds): resolve once via the row's USES
     // (FACT + engine axes), write cycles/enabled back, then apply.
@@ -1927,10 +3524,14 @@ bool Simulator::try_issue(WarpState& w) {
       const double cyc = MechanismRuntime::field(
           f, core::parameter_fields::TIMING_ROW::CYCLES, 0.0);
       tr.cycles = cyc;  // write-back at first use
+      // mio_basic protocol v3 M1: with a turn the kind-5
+      // (storage.shared.issue) term counts from turn_start
+      const std::uint64_t row_base =
+          (mio_turn && tr.kind == 5) ? turn_start : now_;
       finish_cycle = std::max(finish_cycle,
-          now_ + static_cast<std::uint64_t>(cyc) + completion_lat);
+          row_base + static_cast<std::uint64_t>(cyc) + completion_lat);
       data_ready = std::max(data_ready,
-          now_ + static_cast<std::uint64_t>(cyc) + completion_lat);
+          row_base + static_cast<std::uint64_t>(cyc) + completion_lat);
       if (dbg)
         fprintf(stderr, "DBG_INST %llu acc_time kind=%u cyc=%.1f\n",
                 (unsigned long long)w.next_instance, tr.kind, cyc);
@@ -1955,6 +3556,7 @@ bool Simulator::try_issue(WarpState& w) {
   accept_start = std::max(accept_start, req_accept);
   std::uint64_t shared_accept_end = now_;
   double fence_drain_cycles = 0.0, fence_drain_rate = 0.0;
+  double fence_service_interval = 0.0;
   bool fence_drain_row = false;
   for (std::uint64_t ti = t.timing_begin;
        ti < t.timing_begin + t.timing_count; ++ti) {
@@ -1991,14 +3593,25 @@ bool Simulator::try_issue(WarpState& w) {
       fence_drain_rate = MechanismRuntime::field(
           f, core::parameter_fields::TIMING_ROW::DRAIN_BYTES_PER_CYCLE,
           0.0);
+      fence_service_interval = MechanismRuntime::field(
+          f, core::parameter_fields::TIMING_ROW::SERVICE_INTERVAL_CYCLES,
+          0.0);
       continue;
     }
     const std::uint64_t c = static_cast<std::uint64_t>(cyc);
     std::uint64_t start = now_;
     std::uint64_t fin = kNone64;  // kind 80 supplies its own end
     if (tr.kind == 5) {
-      auto& nx = shared_issue_next_[(std::uint64_t(w.sm) << 4) | w.smsp];
-      start = std::max(now_, nx); nx = start + c;
+      // mio_basic protocol v3 M1: an instance that took a turn runs
+      // the shared-issue row from its turn start and neither reads
+      // nor advances the SMSP frontier
+      if (mio_turn) {
+        start = turn_start;
+      } else {
+        auto& nx = shared_issue_next_[(std::uint64_t(w.sm) << 4) |
+                                      w.smsp];
+        start = std::max(now_, nx); nx = start + c;
+      }
     } else if (tr.kind == 6) {
       auto& nx = shared_accept_next_[w.sm];
       start = std::max(now_, nx); nx = start + c;
@@ -2055,56 +3668,143 @@ bool Simulator::try_issue(WarpState& w) {
               (unsigned long long)w.next_instance, tr.kind, cyc,
               (unsigned long long)start);
   }
-  // storage.shared.fence: a synchronous shared store charges its CTA
-  // the written bytes and the end of its own SM acceptance; a proxy
-  // fence issued while that CTA is dirty then holds its warp until
-  // acceptance end + cycles + bytes/drain, and clears the ledger
+  // storage.shared.fence: MEMBAR.ALL.CTA drains per-warp (`w.warp_index`)
+  // and subsumes earlier STS read barriers <= its drain floor;
+  // FENCE.VIEW.ASYNC.S snapshots the self-expiring CTA-wide SMEM store
+  // completion frontier (`w.cta`), serializes completion per SM, and carries
+  // readiness strictly on `wb` when `scoreboard_write < NO_BARRIER`.
   {
     std::uint64_t st_bytes = 0;
     if (sync_shared_store(inst, sema, &st_bytes)) {
-      auto& b = fence_dirty_bytes_[w.cta];
-      auto& u = fence_dirty_until_[w.cta];
+      std::uint64_t store_done = shared_accept_end;
+      if (queue_release >= 0.0) {
+        store_done = std::max(
+            store_done,
+            static_cast<std::uint64_t>(std::ceil(queue_release - 1e-9)));
+      }
+      auto& b = fence_dirty_bytes_[w.warp_index];
+      auto& u = fence_dirty_until_[w.warp_index];
       b += st_bytes;
-      u = std::max(u, shared_accept_end);
+      u = std::max(u, store_done);
+      auto& cb = cta_fence_dirty_bytes_[w.cta];
+      auto& cu = cta_fence_dirty_until_[w.cta];
+      if (cu <= now_) cb = 0;
+      cb += st_bytes;
+      cu = std::max(cu, store_done);
     }
-    if (fence_drain_row && fence_dirty_bytes_[w.cta] > 0 &&
-        !(sema.kind == kSemaDescriptorVisibility &&
-          sema.field[0] == 5)) {
-      // the CTA memory barrier (MEMBAR.ALL.CTA): an enabled kind-66
-      // row without the proxy-fence semantic.  It waits for the dirty
-      // stores' acceptance end and then takes only its own service
-      // latency -- no `cycles`, no port wait, and the CTA's record
-      // stays dirty for the following proxy fence.
-      const std::uint64_t floor = static_cast<std::uint64_t>(std::ceil(
-          std::max(static_cast<double>(now_),
-                   static_cast<double>(fence_dirty_until_[w.cta])))) +
-          result_lat;
-      w.control_floor = std::max(w.control_floor, floor);
-      ++tele_[kTeleFenceDrainHolds];
-      tele_[kTeleFenceDrainCycles] += floor - now_;
+    if (fence_drain_row && fence_dirty_bytes_[w.warp_index] > 0 &&
+        !is_proxy_fence) {
+      const std::uint64_t dirty_until = fence_dirty_until_[w.warp_index];
+      if (dirty_until > now_) {
+        const std::uint64_t floor = dirty_until + result_lat;
+        w.control_floor = std::max(w.control_floor, floor);
+        if (stall_on_ && floor >= ctl_val) {
+          if (const std::uint32_t id = stall_membar_reason(t)) {
+            ctl_kind = 4;
+            ctl_val = floor;
+            ctl_mech = id;
+          }
+        }
+        // Any earlier STS read barrier of this warp whose release is
+        // <= MEMBAR's drain floor is subsumed by MEMBAR.ALL.CTA so
+        // downstream NOP/FENCE wait masks report long_scoreboard rather
+        // than short_scoreboard (barrier:STS:read).
+        for (std::uint32_t rb = 0; rb < NO_BARRIER; ++rb) {
+          if (!w.barrier_is_read[rb] || w.barrier_free[rb] <= now_ ||
+              w.barrier_free[rb] > floor)
+            continue;
+          const std::uint32_t wi = w.barrier_writer[rb];
+          if (wi >= job_.instances.size()) continue;
+          const auto& winst = job_.instances[wi];
+          const InstanceSemantics& wsema =
+              winst.semantics != kNone32
+                  ? job_.semantics[winst.semantics]
+                  : kNoSema;
+          std::uint64_t dummy_bytes = 0;
+          if (sync_shared_store(winst, wsema, &dummy_bytes)) {
+            w.barrier_free[rb] = 0;
+            if (w.barrier_prev_free[rb] <= floor)
+              w.barrier_prev_free[rb] = 0;
+          }
+        }
+        ++tele_[kTeleFenceDrainHolds];
+        tele_[kTeleFenceDrainCycles] += floor - now_;
+      }
+      fence_dirty_bytes_[w.warp_index] = 0;
+      fence_dirty_until_[w.warp_index] = 0;
     }
-    if (sema.kind == kSemaDescriptorVisibility && sema.field[0] == 5 &&
-        fence_drain_row && fence_dirty_bytes_[w.cta] > 0) {
-      const double begin = std::max(
-          static_cast<double>(now_),
-          static_cast<double>(fence_dirty_until_[w.cta]));
-      const double occupy = fence_drain_cycles +
-          (fence_drain_rate > 0
-               ? static_cast<double>(fence_dirty_bytes_[w.cta]) /
-                     fence_drain_rate
-               : 0.0);
-      // R2: the drain itself also takes turns with fills on the port;
-      // the fence then adds its own service result latency on top
-      const std::uint64_t done = static_cast<std::uint64_t>(std::ceil(
-          begin + result_lat + occupy +
-          (occupy > 0.0
-               ? mem_.shared_store_port_wait(w.sm, begin, occupy)
-               : 0.0)));
-      w.control_floor = std::max(w.control_floor, done);
-      ++tele_[kTeleFenceDrainHolds];
-      tele_[kTeleFenceDrainCycles] += done - now_;
-      fence_dirty_bytes_[w.cta] = 0;
-      fence_dirty_until_[w.cta] = 0;
+    if (is_proxy_fence && (fence_drain_row || proxy_fence_wb)) {
+      double fstart = static_cast<double>(now_);
+      if (fence_drain_row && fence_service_interval > 0.0) {
+        auto& fn = fence_sm_next_[w.sm];
+        fstart = std::max(fstart, fn);
+        fn = fstart + fence_service_interval;
+      }
+      std::uint64_t done = static_cast<std::uint64_t>(
+          std::ceil(fstart + static_cast<double>(result_lat) - 1e-9));
+      bool drained = false;
+      if (fence_drain_row) {
+        const auto cu_it = cta_fence_dirty_until_.find(w.cta);
+        const std::uint64_t cta_until =
+            cu_it != cta_fence_dirty_until_.end() ? cu_it->second : 0;
+        if (cta_until > now_) {
+          const double begin =
+              std::max(fstart, static_cast<double>(cta_until));
+          const auto cb_it = cta_fence_dirty_bytes_.find(w.cta);
+          const std::uint64_t cta_bytes =
+              cb_it != cta_fence_dirty_bytes_.end() ? cb_it->second : 0;
+          const double occupy = fence_drain_cycles +
+              (fence_drain_rate > 0
+                   ? static_cast<double>(cta_bytes) / fence_drain_rate
+                   : 0.0);
+          // R2: the drain itself also takes turns with fills on the port;
+          // the fence then adds its own service result latency on top.
+          // Never clear cta_fence_dirty_* so sibling warps in the CTA
+          // still observe remaining in-flight stores until now_ >= cta_until.
+          done = static_cast<std::uint64_t>(std::ceil(
+              begin + static_cast<double>(result_lat) + occupy +
+              (occupy > 0.0
+                   ? mem_.shared_store_port_wait(w.sm, begin, occupy)
+                   : 0.0)));
+          drained = true;
+          ++tele_[kTeleFenceDrainHolds];
+          tele_[kTeleFenceDrainCycles] += done - now_;
+        }
+      }
+      if (proxy_fence_wb) {
+        data_ready = std::max(data_ready, done);
+      } else if (drained || done > now_ + result_lat) {
+        w.control_floor = std::max(w.control_floor, done);
+        if (stall_on_ && done >= ctl_val) {
+          if (const std::uint32_t id = stall_membar_reason(t)) {
+            ctl_kind = 4;
+            ctl_val = done;
+            ctl_mech = id;
+          }
+        }
+      }
+    }
+  }
+  // warp_queue S3: the result of a member load is not available
+  // before its release + c; a floor on the result time above
+  if (queue_release >= 0.0 && queue_result_after > 0.0) {
+    const auto floor_cycle = static_cast<std::uint64_t>(std::ceil(
+        queue_release + queue_result_after - 1e-9));
+    data_ready = queue_l1_served ? floor_cycle
+                                 : std::max(data_ready, floor_cycle);
+  }
+  // S4 bookkeeping: the line this warp's latest global store wrote
+  if (inst.memory_access != kNone32 && !gsync_failed_poll) {
+    const auto& ma = job_.accesses[inst.memory_access];
+    if ((ma.flags & 0x7) == 0 && (ma.flags & 0x1C0) == 0x40) {
+      std::uint64_t line = ~0ull;
+      const auto* secs = job_.sectors.data() + ma.sector_begin;
+      for (std::size_t i = 0; i < ma.sector_count; ++i) {
+        const std::uint64_t l = secs[i].address >> 7;
+        if (line == ~0ull) line = l;
+        else if (line != l) { line = ~0ull; break; }
+      }
+      w.last_store_line = line;
     }
   }
   if (dbg)
@@ -2114,16 +3814,61 @@ bool Simulator::try_issue(WarpState& w) {
             (unsigned long long)data_ready,
             (unsigned long long)finish_cycle,
             (unsigned long long)mem_return_);
+  const auto bo = arch_->on_instance_barriers(
+      *this, w, inst, sema, finish_cycle);
+  if (bo.read_ready > accept_start) accept_start = bo.read_ready;
+  if (bo.write_ready > data_ready) data_ready = bo.write_ready;
+  // warp_queue read_after_release_cycles (LDGSTS / TMA command-queue
+  // issue ops): hold the read barrier until queue_release + c.
+  if (queue_release >= 0.0 && queue_read_after > 0.0) {
+    const auto read_floor = static_cast<std::uint64_t>(std::ceil(
+        queue_release + queue_read_after - 1e-9));
+    accept_start = std::max(accept_start, read_floor);
+  }
   // the read barrier protects the sources until the instruction has
-  // read them: MIO-queued rows (kinds 5/6/15) and L1-path loads
-  // (L1 port start) release at SM-side acceptance, not the issue
-  // cycle; nothing downstream of the SM (L2 / DRAM / store-L2 port
-  // queues) may hold it (2026-11-08, full-gpu-chain-report §11.3)
+  // read them: MIO-queued rows (kinds 5/6/15), L1-path loads (L1 port
+  // start), and synchronous lane STG (SM store acceptance, rbar_loaded v1)
+  // release at SM-side acceptance, not the issue cycle; nothing downstream
+  // on the load L2/DRAM ports or async TMA/bulk stores may hold it
+  // (2026-11-08, full-gpu-chain-report §11.3)
   if (t.scoreboard_read != 0xFF && t.scoreboard_read < NO_BARRIER &&
       accept_start > now_)
-    w.barrier_free[t.scoreboard_read] = accept_start;
+    raise_barrier(w, t.scoreboard_read, accept_start,
+                  /*is_read=*/true);
+  // sync_basic v5 G1 (ii)/(iii): a non-failed mbarrier wait's result
+  // is ready at max(its service_start, the awaited phase's visible
+  // date) + result latency.  Phase already complete -> the date is
+  // the object's release_cycle (a SYNCS-completed phase's
+  // release_cycle is its completion date; anything else carries the
+  // release leaf).  Phase incomplete -> the result is pending: the
+  // dependency barrier and the destinations are raised kPending and
+  // fixed when the phase completes (mbarrier_phase_complete); a wait
+  // that raises no dependency barrier holds the warp's next issue on
+  // result_floor instead.
+  const bool g1_wait =
+      sema.kind == kSemaMbarrierWait &&
+      sema.field[2] == 0 &&
+      !failed_poll(w.next_instance, sema);
+  bool wait_pending = false;
+  std::uint32_t wait_parity = 0;
+  if (g1_wait) {
+    wait_parity = static_cast<std::uint32_t>(sema.field[1] & 1u);
+    const auto* wo = mbar_.find(
+        job_.cta_segment[w.cta],
+        static_cast<std::uint32_t>(sema.field[0]));
+    if (wo && wo->initialized && (wo->phase % 2) != wait_parity) {
+      data_ready = std::max(
+          data_ready,
+          std::max(syncs_service_cycle_, wo->release_cycle) +
+              result_lat);
+    } else {
+      wait_pending = true;
+      data_ready = kPending;
+    }
+  }
   // dependents consume the result at data_ready (result latency raised
   // by every data-producing return above)
+  std::vector<std::uint32_t> wait_dests;
   for (std::uint32_t i = 0; i < t.destination_count; ++i) {
     std::uint32_t reg =
         reg_id(job_.register_refs[t.destination_begin + i]);
@@ -2131,14 +3876,58 @@ bool Simulator::try_issue(WarpState& w) {
       w.reg_ready.resize(
           std::max<std::uint32_t>(max_reg_ + 1, reg + 1), 0);
     w.reg_ready[reg] = data_ready;
-    if (kDebugInst)
+    if (wait_pending) wait_dests.push_back(reg);
+    if (kDebugInst || stall_on_)
       w.reg_writer[reg] = static_cast<std::uint32_t>(w.next_instance);
   }
-  if (t.scoreboard_write < NO_BARRIER) {
-    w.barrier_free[t.scoreboard_write] = data_ready;
-    if (kDebugInst)
-      w.barrier_writer[t.scoreboard_write] =
-          static_cast<std::uint32_t>(w.next_instance);
+  // a wait that goes pending keeps the barrier at kPending until the
+  // last pending result is fixed; the finite release of the barrier's
+  // earlier producers (captured before this instruction's own raise)
+  // is the pending floor
+  if (wait_pending && t.scoreboard_write < NO_BARRIER &&
+      w.barrier_pending_count[t.scoreboard_write] == 0)
+    w.barrier_pending_floor[t.scoreboard_write] =
+        w.barrier_free[t.scoreboard_write];
+  if (t.scoreboard_write < NO_BARRIER)
+    raise_barrier(w, t.scoreboard_write, data_ready,
+                  /*is_read=*/false);
+  if (g1_wait) {
+    if (wait_pending) {
+      PendingWait pw;
+      pw.warp = w.warp_index;
+      pw.instance = static_cast<std::uint32_t>(w.next_instance);
+      pw.parity = wait_parity;
+      pw.service_start = syncs_service_cycle_;
+      pw.result_lat = result_lat;
+      pw.dests = std::move(wait_dests);
+      if (t.scoreboard_write < NO_BARRIER) {
+        pw.barrier = t.scoreboard_write;
+        const std::uint32_t b = t.scoreboard_write;
+        // the barrier stays not-ready from issue + 1 on: the raise's
+        // own +1 window judges the previous release, so the previous
+        // slot gets the pending marker too (an outstanding produce
+        // whose release is not yet known); the writer names this
+        // instance even when a second pending wait shares the barrier
+        w.barrier_prev_free[b] = kPending;
+        w.barrier_prev_writer[b] =
+            static_cast<std::uint32_t>(w.next_instance);
+        w.barrier_prev_is_read[b] = false;
+        w.barrier_writer[b] =
+            static_cast<std::uint32_t>(w.next_instance);
+        w.barrier_is_read[b] = false;
+        ++w.barrier_pending_count[b];
+      } else {
+        w.result_floor = kPending;
+      }
+      mbar_pending_[MbarrierTable::key(
+          job_.cta_segment[w.cta],
+          static_cast<std::uint64_t>(sema.field[0]))]
+          .push_back(std::move(pw));
+    } else if (t.scoreboard_write >= NO_BARRIER) {
+      // complete phase, no dependency barrier: the warp's next issue
+      // is held until the result time
+      w.result_floor = std::max(w.result_floor, data_ready);
+    }
   }
   // store visibility (§13.8): kind 3/4 TIME rows are settled at the
   // next barrier release.  Template-level rows have no store-accept
@@ -2163,11 +3952,85 @@ bool Simulator::try_issue(WarpState& w) {
   on_semantic_issue(w, inst, sema, t, finish_cycle);
   // InstanceTiming control envelope (§13.14): a bound instance pushes
   // the warp's control floor forward
-  if (auto ei = inst_envelope_.find(w.next_instance);
-      ei != inst_envelope_.end()) {
-    const auto& ef = rt_.resolve(ei->second, engine_facts_, nullptr);
-    w.control_floor = now_ + static_cast<std::uint64_t>(
-        MechanismRuntime::field(ef, 4, 0.0));
+  {
+    const std::string_view cls(job_.strings.c_str() + t.operation_class);
+    if (cls.rfind("BSSY", 0) == 0) w.split_active = false;
+    if (auto ei = inst_envelope_.find(w.next_instance);
+        ei != inst_envelope_.end()) {
+      const auto& ef = rt_.resolve(ei->second, engine_facts_, nullptr);
+      const std::uint64_t env = static_cast<std::uint64_t>(
+          MechanismRuntime::field(ef, INT::CONTROL_ENVELOPE, 0.0));
+      const std::uint32_t hold = static_cast<std::uint32_t>(
+          MechanismRuntime::field(ef, INT::FALLTHROUGH_HOLD_CYCLES, 0.0));
+      const std::uint32_t fres = static_cast<std::uint32_t>(
+          MechanismRuntime::field(ef, INT::FALLTHROUGH_RESOLVE_CYCLES, 0.0));
+      const std::uint32_t res = static_cast<std::uint32_t>(
+          MechanismRuntime::field(ef, INT::RESOLVE_CYCLES, 0.0));
+      const bool is_bra = cls.rfind("BRA", 0) == 0;
+      const bool is_brx = cls.rfind("BRX", 0) == 0;
+      const bool is_bsync = cls.rfind("BSYNC", 0) == 0;
+      const bool is_break = cls.rfind("BREAK", 0) == 0;
+      const bool is_call = cls.rfind("CALL", 0) == 0;
+      const bool is_ret = cls.rfind("RET", 0) == 0;
+      const bool is_ws = cls.rfind("WARPSYNC", 0) == 0;
+      const bool is_ctrl =
+          is_bra || is_brx || is_bsync || is_break || is_call || is_ret || is_ws;
+      const bool is_bsync_like = is_bsync || is_break;
+      const bool redispatch = is_bsync && res > 0 && w.split_active;
+      const std::uint64_t split_extra =
+          redispatch
+              ? (w.split_hold + w.split_fresolve +
+                 (w.split_is_brx ? (w.split_resolve + w.split_refetch) : 0))
+              : 0;
+      const std::uint64_t total_env = env + split_extra;
+      w.control_floor = std::max(w.control_floor, now_ + total_env);
+      if (total_env > 0 && is_ctrl) {
+        ctl_kind = is_bsync_like ? 3 : 1;
+        ctl_val = now_ + total_env;
+        if (stall_on_) {
+          br_hold = hold;
+          br_fresolve = fres;
+          br_resolve = res;
+          br_base_refetch =
+              (env > 1 + hold + fres + res)
+                  ? static_cast<std::uint32_t>(env - 1 - hold - fres - res)
+                  : 0;
+          br_fres_reason =
+              is_bsync_like ? stall_cbsync_id_ : stall_cbranch_id_;
+          br_redispatch = redispatch;
+          if (redispatch) {
+            br_split_pc = w.split_pc;
+            br_split_hold = w.split_hold;
+            br_split_fresolve = w.split_fresolve;
+            br_split_resolve = w.split_resolve;
+            br_split_refetch = w.split_refetch;
+            br_split_is_brx = w.split_is_brx;
+          }
+        }
+      }
+      if (cls == "BRX") {
+        w.split_active = true;
+        w.split_is_brx = true;
+        w.split_hold = hold;
+        w.split_fresolve = fres;
+        w.split_resolve = res;
+        w.split_refetch =
+            (env > 1 + hold + fres + res)
+                ? static_cast<std::uint32_t>(env - 1 - hold - fres - res)
+                : 0;
+        w.split_pc = stall_on_ ? stall_inst_pc(w.next_instance) : 0;
+      } else if (is_ws && fres > 0 && res == 0) {
+        w.split_active = true;
+        w.split_is_brx = false;
+        w.split_hold = hold;
+        w.split_fresolve = fres;
+        w.split_resolve = 0;
+        w.split_refetch = 0;
+        w.split_pc = stall_on_ ? stall_inst_pc(w.next_instance) : 0;
+      } else if ((is_bsync && res == 0) || (is_bra && (t.flags & 0x40))) {
+        w.split_active = false;
+      }
+    }
   }
   arch_->on_instance_issue(*this, w, inst, sema, finish_cycle);
   // control word stall count (TMPL.control bit0-3): the warp's next
@@ -2176,12 +4039,77 @@ bool Simulator::try_issue(WarpState& w) {
   // distance regardless of register tracking.  max() with the other
   // floors (fence result, control envelope): never additive.
   const std::uint64_t stall = t.control & 0xF;
-  if (stall > 1)
-    w.control_floor = std::max(w.control_floor, now_ + stall);
+  w.yield_floor = 0;
+  const bool frozen5 =
+      operand_cfg_.enabled && operand_cfg_.collector == 5;
+  // read_stage_queue v2 S3: the count does not run in stalled cycles
+  const std::uint64_t stall_end =
+      frozen5 && stall > 1
+          ? frozen_end(smsps_[w.sm][w.smsp], now_, now_ + stall)
+          : now_ + stall + (stall > 1 ? stage_shift : 0);
+  w.frozen_issue = now_;
+  w.frozen_stall = frozen5 && stall > 1
+                       ? static_cast<std::uint32_t>(stall) : 0;
+  if (stall > 1) {
+    w.control_floor = std::max(w.control_floor, stall_end);
+  } else if (stall == 1 && ((t.control >> 4) & 1) &&
+             w.control_floor < now_ + 2) {
+    // issue_rules Y1: a yield hint with stall 1 holds the warp's
+    // next issue until issue + 2 (the warp skips the cycle after
+    // issue itself); remembered so the ledger names the skipped
+    // cycle "yield" only while this is the binding floor
+    w.control_floor = now_ + 2;
+    w.yield_floor = now_ + 2;
+  }
   // issue-steal floor (hopper wgmma C3+C7+R): max() like the stall —
   // dependent chains whose own stall >= floor_eff do not move
   if (floor_eff)
     w.control_floor = std::max(w.control_floor, now_ + floor_eff);
+  // stall-ledger naming: every floor of this instruction is applied;
+  // the candidate names the floor only when it IS the binding value
+  // and reaches beyond the stall field — the stall-field part of the
+  // interval keeps the name control_floor at flush time
+  w.control_stall_end = stall_end;
+  if (stall_on_ && w.cta_wait.active && w.cta_wait.defer_dmin > 0 &&
+      w.control_stall_end > now_ + 1 &&
+      w.next_instance + 1 < w.end_instance) {
+    w.cta_wait.wait_end =
+        w.cta_wait.book_instance == w.next_instance + 1
+            ? std::min(w.control_stall_end,
+                       now_ + static_cast<std::uint64_t>(
+                                  w.cta_wait.defer_dmin))
+            : w.control_stall_end;
+    w.cta_wait.wait_pc = stall_inst_pc(w.next_instance + 1);
+  }
+  w.control_kind = (ctl_kind && ctl_val == w.control_floor &&
+                    ctl_val > w.control_stall_end)
+                       ? ctl_kind
+                       : 0;
+  if (stall_on_) {
+    w.control_mech = w.control_kind == 4 ? ctl_mech : 0;
+    // placement v1/v2 rule T: four-piece control stall & divergent redispatch
+    w.branch_hold = w.branch_fresolve = w.branch_resolve =
+        w.branch_base_refetch = w.branch_fres_reason = 0;
+    w.branch_redispatch = false;
+    if ((w.control_kind == 1 || w.control_kind == 3) &&
+        (br_hold || br_fresolve || br_resolve)) {
+      w.branch_hold = br_hold;
+      w.branch_fresolve = br_fresolve;
+      w.branch_resolve = br_resolve;
+      w.branch_base_refetch = br_base_refetch;
+      w.branch_fres_reason = br_fres_reason;
+      w.branch_redispatch = br_redispatch;
+      w.branch_split_pc = br_split_pc;
+      w.branch_split_hold = br_split_hold;
+      w.branch_split_fresolve = br_split_fresolve;
+      w.branch_split_resolve = br_split_resolve;
+      w.branch_split_refetch = br_split_refetch;
+      w.branch_split_is_brx = br_split_is_brx;
+      w.branch_issue = now_;
+      w.branch_end = ctl_val;
+      w.branch_pc = stall_inst_pc(w.next_instance);
+    }
+  }
   if (opt_.journal)
     out_.journal.push_back(
         JournalRow{w.warp_index, w.smsp,
@@ -2190,7 +4118,48 @@ bool Simulator::try_issue(WarpState& w) {
                    inst_wait_bucket, inst_wait_cycles,
                    inst_wait_object});
   ++w.next_instance;
+  if (w.next_instance >= w.end_instance) {
+    // kernel_boundary K4 bookkeeping for the exhaustion settle
+    w.exit_issue_cycle = now_;
+    w.exit_stall = stall;
+    w.exit_is_exit =
+        inst.template_index < tmpl_exit_.size() &&
+        tmpl_exit_[inst.template_index];
+  }
   update_ready_at(w);
+  if (stall_on_) {
+    // the span that follows the issue cycle opens under the verdict
+    // step_smsp would reach for an idle warp, at the code address of
+    // the new next instruction; an exhausted warp's key is left to
+    // the exit-drain naming in the exhaustion settle
+    if (w.next_instance < w.end_instance) {
+      if (w.blocked_until > now_) {
+        if (w.draining)
+          stall_set_inst(w, "exit_drain", w.end_instance - 1);
+        else
+          stall_set_suspended(w);
+      } else if (w.deferred.active &&
+                 w.next_instance == w.deferred.block_index) {
+        stall_set(w, "mbarrier_deferred");
+      } else if (w.cta_wait.active) {
+        stall_set_cta_barrier(w);
+      } else if (w.cluster_wait.active) {
+        stall_set_last(w, "cluster_barrier");
+      } else if (w.control_floor > now_ + 1) {
+        stall_set(w, w.yield_floor && w.yield_floor == w.control_floor
+                         ? "yield"
+                         : stall_control_reason(w));
+      } else {
+        stall_set(w, "issue_slot");
+        stall_wait_priority(
+            w, job_.templates[job_.instances[w.next_instance]
+                                  .template_index]);
+      }
+    }
+    // the issue cycle was charged directly above; the ledger's
+    // interval restarts at now+1 (same boundary as wait_mark)
+    w.stall_mark = now_ + 1;
+  }
   // the issue cycle itself is not a wait cycle
   w.wait_mark = now_ + 1;
   // issued warps with more instances may issue again next cycle
@@ -2201,9 +4170,19 @@ bool Simulator::try_issue(WarpState& w) {
     w.retry_at = std::max(now_ + 1, w.control_floor);
   // exhausted warps are settled post-sweep, same as the old active_
   // scan — queue them now so the settle cycle matches
-  if (w.next_instance >= w.end_instance)
+  if (w.next_instance >= w.end_instance && !w.exhaust_queued) {
+    w.exhaust_queued = true;
     just_exhausted_.push_back(w.warp_index);
+  }
   return true;
+}
+
+std::uint64_t Simulator::sm_occupied_smsps(std::uint32_t sm) const {
+  const auto it = sm_resident_smsp_mask_.find(sm);
+  return it == sm_resident_smsp_mask_.end()
+             ? 0
+             : static_cast<std::uint64_t>(
+                   __builtin_popcount(it->second));
 }
 
 // scheduler policy: candidate_order from the predecessor — a cursor
@@ -2300,6 +4279,24 @@ EngineFacts Simulator::event_facts(
   return ef;
 }
 
+double Simulator::syncs_service_interval() {
+  // constant field of the synchronization.mbarrier.release leaf;
+  // resolved once (no event axes enter it), absent -> 0 = no server
+  if (syncs_service_interval_) return *syncs_service_interval_;
+  double v = 0.0;
+  if (prog_mbarrier_release_) {
+    bool na = false;
+    const auto& rf = rt_.resolve_node(
+        rt_.program(*prog_mbarrier_release_).root_node, engine_facts_,
+        "mbarrier.release.service_interval", nullptr, &na);
+    if (!na)
+      v = MechanismRuntime::field(rf, TR::SERVICE_INTERVAL_CYCLES,
+                                  0.0);
+  }
+  syncs_service_interval_ = v;
+  return v;
+}
+
 double Simulator::program_cycles(std::optional<std::uint32_t> prog,
                                  const EngineFacts& ef,
                                  const char* where) const {
@@ -2387,13 +4384,12 @@ bool Simulator::semantic_blocked(const WarpState& w) const {
   if (inst.semantics == kNone32) return false;
   const auto& sema = job_.semantics[inst.semantics];
   const auto f = sema.field;
-  if (sema.kind == kSemaBulkGroupWait ||
-      sema.kind == kSemaAsyncCopyWait) {
-    const int lane =
-        sema.kind == kSemaBulkGroupWait ? AsyncGroups::kBulk
-                                        : AsyncGroups::kCpAsync;
-    return async_.earliest_ready(lane, w.warp_index, f[1]) > now_;
-  }
+  if (sema.kind == kSemaBulkGroupWait)
+    return async_.bulk_earliest_ready(warp_wg_[w.warp_index], f[1], now_) >
+           now_;
+  if (sema.kind == kSemaAsyncCopyWait)
+    return async_.earliest_ready(AsyncGroups::kCpAsync, w.warp_index, f[1]) >
+           now_;
   if (sema.kind == kSemaDescriptorVisibility && f[0] == 4) {
     auto it = desc_publish_.find(f[2]);
     if (it == desc_publish_.end()) return false;
@@ -2408,24 +4404,10 @@ bool Simulator::semantic_blocked(const WarpState& w) const {
   }
   if (sema.kind != kSemaMbarrierWait || f[2] > 0) return false;
   if (failed_poll(w.next_instance, sema)) return false;
-  const std::uint32_t sob_obj = static_cast<std::uint32_t>(sema.field[0]);
-  if (!mbar_.wait_ready(
-      job_.cta_segment[w.cta], sob_obj,
-      static_cast<std::uint32_t>(sema.field[1] & 1u), now_)) {
-    // issued while the phase was incomplete -> suspended waiter
-    auto& wm = const_cast<WarpState&>(w);
-    if (!wm.suspended_mbar_since) wm.suspended_mbar_since = now_ + 1;
-    return true;
-  }
-  const auto* sob = mbar_.find(job_.cta_segment[w.cta], sob_obj);
-  // only a wait that was already blocked before the object's release
-  // resumes at suspended_release_cycle; a wait first evaluated ready
-  // (issued after completion) is not gated
-  const bool gated = sob && w.suspended_mbar_since &&
-      w.suspended_mbar_since - 1 < sob->release_cycle &&
-      now_ < sob->suspended_release_cycle;
-  if (!gated) const_cast<WarpState&>(w).suspended_mbar_since = 0;
-  return gated;
+  // G1: a wait that is not a known failed poll never blocks at issue;
+  // its pending result holds a reader on the dependency barrier (or
+  // the warp's result_floor), neither of which is this verdict
+  return false;
 }
 
 bool Simulator::semantic_ready(WarpState& w,
@@ -2437,13 +4419,15 @@ bool Simulator::semantic_ready(WarpState& w,
   const auto f = sema.field;
   const std::uint32_t seg = seg_of(w);
   if (sema.kind == kSemaBulkGroupWait || sema.kind == kSemaAsyncCopyWait) {
-    const int lane =
-        sema.kind == kSemaBulkGroupWait ? AsyncGroups::kBulk
-                                        : AsyncGroups::kCpAsync;
+    const bool is_bulk = sema.kind == kSemaBulkGroupWait;
+    const std::uint32_t wg = warp_wg_[w.warp_index];
     // flags bit2: close the open group exactly once for this instance
     if ((sema.flags & kSemaFlagImplicitCommit) &&
         w.implicit_committed_instance != w.next_instance) {
-      async_.commit(lane, w.warp_index, now_);
+      if (is_bulk)
+        async_.bulk_commit(w.warp_index, wg, now_);
+      else
+        async_.commit(AsyncGroups::kCpAsync, w.warp_index, now_);
       w.implicit_committed_instance = w.next_instance;
     }
     // the wait blocks the warp on the wait instruction itself until
@@ -2455,8 +4439,24 @@ bool Simulator::semantic_ready(WarpState& w,
               (unsigned long long)now_,
               async_.copies_since_arrives(w.warp_index).size());
     std::uint64_t earliest = 0;
-    if (!async_.wait_ready(lane, w.warp_index, f[1], now_, &earliest)) {
+    const bool ready = is_bulk
+        ? async_.bulk_wait_ready(wg, f[1], now_, &earliest)
+        : async_.wait_ready(AsyncGroups::kCpAsync, w.warp_index, f[1], now_,
+                            &earliest);
+    if (!ready) {
       w.last_wait = WaitBucket::kCollective;
+      if (stall_on_) {
+        // placement v1 rule D: a waiting DEPBAR-class instance is
+        // booked on the code address of the instance behind it
+        std::uint64_t at = w.next_instance;
+        if (std::string_view(
+                job_.strings.c_str() +
+                job_.templates[inst.template_index].operation_class)
+                    .rfind("DEPBAR", 0) == 0 &&
+            at + 1 < w.end_instance)
+          ++at;
+        stall_set_inst(w, "async_group_wait", at);
+      }
       w.retry_at = earliest;
       if (dbg_cpasync)
         fprintf(stderr, "DBG_CPASYNC wait w=%u wake=%llu\n",
@@ -2484,6 +4484,7 @@ bool Simulator::semantic_ready(WarpState& w,
       // readiness cycle is known: suspend until it (semantic bucket)
       w.blocked_until = ready;
       w.block_bucket = WaitBucket::kSemantic;
+      w.block_kind = sema.kind;
       return false;
     }
     return true;
@@ -2507,6 +4508,7 @@ bool Simulator::semantic_ready(WarpState& w,
       gsync_wait_smsps_.insert(
           (std::uint64_t(w.sm) << 3) | w.smsp);
       w.last_wait = WaitBucket::kSemantic;
+      STALL_SET(w, "gsync");
     } else if (w.gsync_wait_mark != ~0ull) {
       tele_[kTeleGsyncWaitCycles] += now_ - w.gsync_wait_mark;
       w.gsync_wait_mark = ~0ull;
@@ -2515,19 +4517,16 @@ bool Simulator::semantic_ready(WarpState& w,
   }
   if (sema.kind != kSemaMbarrierWait) return true;
   const std::uint32_t object = static_cast<std::uint32_t>(f[0]);
-  const std::uint32_t parity =
-      static_cast<std::uint32_t>(f[1] & 1u);
   if (failed_poll(w.next_instance, sema)) {
     mbar_.remove_waiter(seg, object, w.warp_index);
     return true;  // polls issue; the warp suspends after issue
   }
-  if (mbar_.wait_ready(seg, object, parity, now_)) {
-    mbar_.remove_waiter(seg, object, w.warp_index);
-    return true;
-  }
-  if (f[2] > 0) return true;  // deferred wait block
-  mbar_.add_waiter(seg, object, w.warp_index);
-  return false;
+  // G1: every other wait issues as soon as the ordinary issue
+  // conditions hold; the phase timing lives on its result (issue-time
+  // visible date or the pending resolution at completion), not on the
+  // wait's issue
+  mbar_.remove_waiter(seg, object, w.warp_index);
+  return true;
 }
 
 void Simulator::on_semantic_issue(WarpState& w,
@@ -2567,6 +4566,11 @@ void Simulator::on_semantic_issue(WarpState& w,
       }
     return 0.0;
   };
+  // G1 (iv): a phase completed by an instruction whose operation
+  // class begins with SYNCS is visible at its completion date
+  const bool syncs_cls =
+      std::string_view(job_.strings.c_str() + t.operation_class)
+          .rfind("SYNCS", 0) == 0;
   switch (sema.kind) {
     case kSemaMbarrierInit: {
       auto do_init = [&](std::uint32_t object) {
@@ -2597,8 +4601,11 @@ void Simulator::on_semantic_issue(WarpState& w,
                            std::uint64_t credit) {
         ++tele_[kTeleMbarrierArrivals];
         tele_[kTeleMbarrierTxBytes] += tx;
-        if (mbar_.arrive(s, object, credit, tx, w.warp_index, now_))
-          mbarrier_phase_complete(s, object);
+        // R2: a SYNCS arrive's effects are dated at its service_start;
+        // every other arrive dates at its issue cycle
+        if (mbar_.arrive(s, object, credit, tx, w.warp_index,
+                         syncs_service_cycle_))
+          mbarrier_phase_complete(s, object, syncs_cls);
       };
       // .A<n>TX: the row completes the transaction bytes (0 arrivals)
       const bool complete_tx = (sema.flags & kSemaFlagCompleteTx) != 0;
@@ -2606,7 +4613,8 @@ void Simulator::on_semantic_issue(WarpState& w,
                          std::uint64_t credit) {
         if (complete_tx) {
           tele_[kTeleMbarrierTxBytes] += tx;
-          mbarrier_complete_tx(s, object, tx);
+          mbarrier_complete_tx(s, object, tx, syncs_cls,
+                               syncs_service_cycle_);
         } else {
           do_arrive(s, object, credit);
         }
@@ -2643,7 +4651,8 @@ void Simulator::on_semantic_issue(WarpState& w,
       tele_[kTeleMbarrierTxBytes] += f[2];
       if (mbar_.expect_tx(seg, static_cast<std::uint32_t>(f[0]), f[2],
                           now_))
-        mbarrier_phase_complete(seg, static_cast<std::uint32_t>(f[0]));
+        mbarrier_phase_complete(seg, static_cast<std::uint32_t>(f[0]),
+                                syncs_cls);
       break;
     case kSemaMbarrierWait: {
       const std::uint32_t object = static_cast<std::uint32_t>(f[0]);
@@ -2676,6 +4685,7 @@ void Simulator::on_semantic_issue(WarpState& w,
           if (wake > now_) {
             w.blocked_until = wake;
             w.block_bucket = WaitBucket::kCollective;
+            w.block_kind = sema.kind;
             tele_[kTelePollSuspendCycles] += wake - now_;
             if (!release_known && o && o->initialized)
               mbar_.add_sleeper(seg, object, w.warp_index, wake);
@@ -2849,12 +4859,50 @@ void Simulator::on_semantic_issue(WarpState& w,
                                             &have38);
       const std::uint64_t completion = std::max(
           finish_cycle, now_ + static_cast<std::uint64_t>(cyc38));
-      async_.issue(AsyncGroups::kBulk, w.warp_index, completion, f[2]);
+      async_.bulk_issue(w.warp_index, completion, f[2]);
       break;
     }
-    case kSemaBulkGroupCommit:
-      async_.commit(AsyncGroups::kBulk, w.warp_index, now_);
+    case kSemaBulkGroupCommit: {
+      const std::uint64_t group_completion =
+          async_.bulk_commit(w.warp_index, warp_wg_[w.warp_index], now_);
+      const std::uint32_t wg = job_.warps[w.warp_index].warp_in_cta >> 2;
+      const std::uint64_t* pca = code_address_of(inst_index);
+      const std::uint64_t site =
+          pca ? *pca : (0x8000000000000000ull | inst.template_index);
+      auto& fs = bulk_flush_sites_[BulkFlushKey{w.cta, wg, site}];
+      const std::uint64_t gen = ++fs.warp_gen[w.warp_index];
+      auto& wave = fs.waves[gen];
+      const bool has_sbr =
+          t.scoreboard_read != 0xFF && t.scoreboard_read < NO_BARRIER;
+      if (has_sbr) {
+        wave.waiters.push_back(BulkFlushWaiter{
+            w.warp_index, t.scoreboard_read,
+            static_cast<std::uint32_t>(inst_index), now_});
+      }
+      if (group_completion > now_ && group_completion > wave.completion) {
+        wave.completion = group_completion;
+        for (const auto& ew : wave.waiters) {
+          WarpState& sw = warps_[ew.warp];
+          if (sw.done) continue;
+          if (sw.barrier_raised_at[ew.barrier] != ew.flush_cycle) continue;
+          if (sw.barrier_pending_count[ew.barrier])
+            sw.barrier_pending_floor[ew.barrier] =
+                std::max(sw.barrier_pending_floor[ew.barrier],
+                         wave.completion);
+          if (wave.completion > sw.barrier_free[ew.barrier]) {
+            sw.barrier_free[ew.barrier] = wave.completion;
+            sw.barrier_writer[ew.barrier] = ew.writer_inst;
+            sw.barrier_is_read[ew.barrier] = true;
+            if (&sw != &w) update_ready_at(sw);
+          }
+        }
+      } else if (has_sbr && wave.completion > now_) {
+        raise_barrier(w, t.scoreboard_read, wave.completion,
+                      /*is_read=*/true);
+      }
+      if (gen > 8) fs.waves.erase(gen - 8);
       break;
+    }
     case kSemaBulkGroupWait:
     case kSemaAsyncCopyWait:
       break;  // readiness + implicit commit handled in semantic_ready
@@ -2897,6 +4945,10 @@ void Simulator::on_semantic_issue(WarpState& w,
             std::getenv("CYCLESCOPE_DEBUG_CPASYNC") != nullptr;
         async_.issue(AsyncGroups::kCpAsync, w.warp_index, completion,
                      bytes);
+        if (t.scoreboard_write != 0xFF && t.scoreboard_write < NO_BARRIER &&
+            completion > now_)
+          raise_barrier(w, t.scoreboard_write, completion,
+                        /*is_read=*/false);
         if (dbg_cpasync)
           fprintf(stderr,
                   "DBG_CPASYNC w=%u inst=%llu issue=%llu finish=%llu "
@@ -2955,11 +5007,18 @@ void Simulator::on_semantic_issue(WarpState& w,
       break;  // acquire counters are incremented at plan time
     case kSemaCtaBarrierArrive:
     case kSemaCtaBarrierWait: {
+      const double svc_iv = cta_release_service_interval(t);
       auto r = cta_bar_.arrive(w.cta, static_cast<std::uint32_t>(f[0]),
-                               w.warp_index, f[1], inst_index, now_);
-      if (sema.kind == kSemaCtaBarrierWait)
+                               w.warp_index, f[1], inst_index, now_, svc_iv);
+      if (sema.kind == kSemaCtaBarrierWait) {
         w.cta_wait = WarpState::CtaWait{
             true, static_cast<std::uint32_t>(f[0]), r.generation};
+        if (stall_on_) {
+          w.cta_wait.book_instance =
+              stall_defer_target(w, t, inst_index);
+          w.cta_wait.defer_dmin = cta_release_defer_dmin(t);
+        }
+      }
       if (r.full)
         cta_generation_close(w.cta, static_cast<std::uint32_t>(f[0]), r);
       break;
@@ -3074,10 +5133,15 @@ void Simulator::on_semantic_issue(WarpState& w,
             auto* o = mbar_.find(seg, object);
             if (!o || !o->initialized) continue;
             if ((o->phase % 2) != parity && o->release_cycle > now_)
-              wake = std::min(wake,
-                              o->release_cycle +
-                                  static_cast<std::uint64_t>(
-                                      syncs_wake));
+              // G1 (iv): a phase completed by a SYNCS instruction is
+              // visible at its completion date; the sleeper wakes
+              // there without syncs_wake_cycles
+              wake = std::min(
+                  wake, o->release_cycle +
+                            (o->completed_by_syncs
+                                 ? 0
+                                 : static_cast<std::uint64_t>(
+                                       syncs_wake)));
             mbar_.add_sleeper(seg, object, w.warp_index, wake,
                               static_cast<std::uint64_t>(syncs_wake));
           }
@@ -3087,6 +5151,7 @@ void Simulator::on_semantic_issue(WarpState& w,
       if (wake > now_) {
         w.blocked_until = wake;
         w.block_bucket = WaitBucket::kCollective;
+        w.block_kind = sema.kind;
         enqueue(Event::kWake, wake, w.warp_index, 0, 0);
       }
       break;
@@ -3106,6 +5171,10 @@ void Simulator::on_warp_exit(WarpState& w) {
   // an exiting warp can never be stalled at the rule S store gate
   // (it must issue the STG before exhausting), but keep the per-SM
   // FIFO free of stale entries in case a future gate moves earlier
+  if (w.sm < sm_wait_q_.size()) {
+    auto& q = sm_wait_q_[w.sm];
+    q.erase(std::remove(q.begin(), q.end(), w.warp_index), q.end());
+  }
   if (w.sm < store_gate_q_.size()) {
     auto& q = store_gate_q_[w.sm];
     q.erase(std::remove(q.begin(), q.end(), w.warp_index), q.end());
@@ -3168,51 +5237,117 @@ Simulator::resolve_destination(std::uint32_t segment,
 }
 
 void Simulator::mbarrier_phase_complete(std::uint32_t segment,
-                                        std::uint32_t object) {
+                                        std::uint32_t object,
+                                        bool by_syncs) {
   auto* o = mbar_.find(segment, object);
   ++tele_[kTeleMbarrierPhases];
+  o->completed_by_syncs = by_syncs;
   EngineFacts ef = event_facts({
       {"expected_tx_bytes", o->release_expected_tx_bytes},
       {"completed_tx_bytes", o->release_completed_tx_bytes},
       {"actual_participant_warps", o->release_participant_warps},
       {"same_parity", 0}});
-  const std::uint64_t release_cyc = static_cast<std::uint64_t>(
-      program_cycles(prog_mbarrier_release_, ef, "mbarrier.release"));
-  std::uint64_t rel = o->phase_complete_cycle + release_cyc;
-  // a wait that was issued while the phase was incomplete suspends and
-  // wakes at completion + suspended_wake_cycles (not + cycles); waits
-  // issued after completion keep release_cyc (trywait_wake protocol).
-  // The field is read off the same resolved leaf as cycles; absent -> 0
-  // -> bit-identical old behaviour.
+  std::uint64_t rel;
   double susp = 0.0;
-  if (prog_mbarrier_release_) {
-    bool na = false;
-    const auto& rf = rt_.resolve_node(
-        rt_.program(*prog_mbarrier_release_).root_node, ef,
-        "mbarrier.release.suspended_wake", nullptr, &na);
-    if (!na)
-      susp = MechanismRuntime::field(
-          rf, TR::SUSPENDED_WAKE_CYCLES, 0.0);
-  }
-  if (susp > 0.0)
-    o->suspended_release_cycle = o->phase_complete_cycle +
-        static_cast<std::uint64_t>(std::llround(susp));
-  else
+  if (by_syncs) {
+    // G1 (iv): a phase completed by a SYNCS instruction is visible at
+    // its completion date; release.cycles and suspended_wake_cycles
+    // are not added and deferred blocks / failed-poll suspensions /
+    // NANOSLEEP.SYNCS sleepers all use this same date
+    rel = o->phase_complete_cycle;
     o->suspended_release_cycle = rel;
+  } else {
+    const std::uint64_t release_cyc = static_cast<std::uint64_t>(
+        program_cycles(prog_mbarrier_release_, ef,
+                       "mbarrier.release"));
+    rel = o->phase_complete_cycle + release_cyc;
+    // a wait that was issued while the phase was incomplete suspends
+    // and wakes at completion + suspended_wake_cycles (not + cycles);
+    // waits issued after completion keep release_cyc (trywait_wake
+    // protocol).  The field is read off the same resolved leaf as
+    // cycles; absent -> 0 -> bit-identical old behaviour.
+    if (prog_mbarrier_release_) {
+      bool na = false;
+      const auto& rf = rt_.resolve_node(
+          rt_.program(*prog_mbarrier_release_).root_node, ef,
+          "mbarrier.release.suspended_wake", nullptr, &na);
+      if (!na)
+        susp = MechanismRuntime::field(
+            rf, TR::SUSPENDED_WAKE_CYCLES, 0.0);
+    }
+    if (susp > 0.0)
+      o->suspended_release_cycle = o->phase_complete_cycle +
+          static_cast<std::uint64_t>(std::llround(susp));
+    else
+      o->suspended_release_cycle = rel;
+  }
   if (o->owner_cta != kNone32)
     rel = std::max(rel, settle_visibility(o->owner_cta, now_,
                                           o->release_participant_warps));
   o->release_cycle = rel;
+  if (by_syncs) o->suspended_release_cycle = rel;
   enqueue(Event::kBarrierRelease, rel, kNone32, 0,
           (std::uint64_t(object) & 0xFFFFFFFFull));
+  // G1 (ii): fix every pending wait result on this phase at
+  // max(the wait's own service_start, the phase's visible date) + its
+  // result latency, and wake the warp for that cycle
+  if (auto pit = mbar_pending_.find(MbarrierTable::key(segment, object));
+      pit != mbar_pending_.end()) {
+    for (const auto& pw : pit->second) {
+      const std::uint64_t result_time =
+          std::max(pw.service_start, o->suspended_release_cycle) +
+          pw.result_lat;
+      auto& pw_w = warps_[pw.warp];
+      for (const std::uint32_t reg : pw.dests)
+        if (reg < pw_w.reg_ready.size() &&
+            pw_w.reg_ready[reg] == kPending)
+          pw_w.reg_ready[reg] = result_time;
+      if (pw.barrier != kNone32) {
+        // the pending raise behaved like an ordinary raise whose
+        // release time was not yet known: it becomes visible one
+        // cycle after this fix, judged by the previous (pending)
+        // release in between.  A barrier held by several pending wait
+        // results stays pending until the last is fixed; its value is
+        // then the pending floor (the latest finite release among its
+        // producers while pending, including the fixed results)
+        const std::uint32_t b = pw.barrier;
+        pw_w.barrier_pending_floor[b] =
+            std::max(pw_w.barrier_pending_floor[b], result_time);
+        if (pw_w.barrier_pending_count[b])
+          --pw_w.barrier_pending_count[b];
+        if (pw_w.barrier_pending_count[b] == 0) {
+          pw_w.barrier_prev_free[b] = pw_w.barrier_free[b];
+          pw_w.barrier_prev_writer[b] = pw_w.barrier_writer[b];
+          pw_w.barrier_prev_is_read[b] = pw_w.barrier_is_read[b];
+          pw_w.barrier_raised_at[b] = now_;
+          if (pw_w.barrier_free[b] == kPending) {
+            pw_w.barrier_free[b] = pw_w.barrier_pending_floor[b];
+            pw_w.barrier_writer[b] = pw.instance;
+            pw_w.barrier_is_read[b] = false;
+          }
+        }
+      } else {
+        pw_w.result_floor = result_time;
+      }
+      enqueue(Event::kWake, result_time, pw.warp, 0, 0);
+      if (pw.barrier != kNone32 &&
+          pw_w.barrier_pending_count[pw.barrier] == 0 &&
+          pw_w.barrier_pending_floor[pw.barrier] > result_time)
+        enqueue(Event::kWake, pw_w.barrier_pending_floor[pw.barrier],
+                pw.warp, 0, 0);
+    }
+    mbar_pending_.erase(pit);
+  }
   // wake warps suspended until this object's release (failed-poll
-  // trywait suspensions and NANOSLEEP.SYNCS sleepers)
+  // trywait suspensions and NANOSLEEP.SYNCS sleepers); a SYNCS-
+  // completed phase wakes them at the visible date itself
   const std::uint64_t wake_base = o->suspended_release_cycle;
   if (susp > 0.0)
     tele_[kTeleSuspendedWaits] += o->sleepers.size();
   for (const auto& s : o->sleepers) {
     auto& w = warps_[s.warp];
-    const std::uint64_t wk = wake_base + s.wake_latency;
+    const std::uint64_t wk =
+        wake_base + (by_syncs ? 0 : s.wake_latency);
     if (!w.done && w.blocked_until == s.blocked_until &&
         w.blocked_until > wk) {
       w.blocked_until = wk;
@@ -3227,6 +5362,7 @@ void Simulator::cta_generation_close(
     const CtaBarrierTable::ArriveResult& r) {
   ++tele_[kTeleCtaBarrierGenerations];
   double cyc = 0.0;
+  double svc_iv = 0.0;
   // kind-17 TIME row on the last arriving instance's template
   if (r.last_arrive_instance != kNone64) {
     const auto& lt = job_.templates[
@@ -3236,11 +5372,17 @@ void Simulator::cta_generation_close(
       if (timing_[ti].kind != kTimingCtaBarrierRelease) continue;
       EngineFacts ef = event_facts(
           {{"actual_participant_warps", r.participant_warps}});
-      cyc = timing_cycles(ti, &ef);
+      const auto& fields = timing_fields(ti, &ef);
+      cyc = MechanismRuntime::field(fields, 0, 0.0);
+      svc_iv = MechanismRuntime::field(
+          fields, TR::SERVICE_INTERVAL_CYCLES, 0.0);
       break;
     }
   }
-  std::uint64_t rel = now_ + static_cast<std::uint64_t>(cyc);
+  std::uint64_t rel =
+      svc_iv > 0.0
+          ? static_cast<std::uint64_t>(std::ceil(r.service_start + cyc))
+          : now_ + static_cast<std::uint64_t>(cyc);
   rel = std::max(rel, settle_visibility(cta, now_, r.participant_warps));
   // P3: drain-queued shared stores must be visible before release
   if (arch_ && cta < cta_sm_.size())
@@ -3299,10 +5441,256 @@ void Simulator::flush_wait(WarpState& w, std::uint64_t now) {
       e.first += delta;
       ++e.second;
     }
+    if (stall_on_) stall_flush(w, now);
     if (w.stall_since == 0) w.stall_since = w.wait_mark ? w.wait_mark
                                                       : (now ? now : 1);
     w.wait_mark = now;
   }
+}
+
+// placement v4 rule P': a barrier:SYNCS.PHASECHK wait held by a poll
+// instance carrying the wait origin books its first origin_hold_cycles
+// on the origin address (ledger only)
+bool Simulator::stall_wait_priority(WarpState& w,
+                                    const InstructionTemplate& t) {
+  const std::uint64_t reg_r = register_retry(w, t);
+  if (reg_r == kNever) return false;
+  std::uint32_t wr = ~0u;
+  const std::string rs = stall_reg_reason(w, t, reg_r, &wr);
+  if (rs.rfind("barrier:", 0) != 0 && rs != "mbarrier_wait_result")
+    return false;
+  const std::uint32_t orig = w.stall_reason;
+  const std::uint64_t pc0 = w.stall_pc;
+  stall_set(w, rs);
+  if (w.stall_pc == pc0 && w.stall_reason != orig) {
+    w.wp_active = true;
+    w.wp_free = reg_r == kPending ? 0 : reg_r;
+    w.wp_reason = w.stall_reason;
+    w.wp_orig = orig;
+  }
+  (void)wr;
+  return true;
+}
+
+void Simulator::stall_arm_origin(WarpState& w, const std::string& reason,
+                                 std::uint32_t writer) {
+  if (writer == w.origin_writer && w.origin_pc) return;
+  w.origin_pc = 0;
+  w.origin_writer = writer;
+  w.origin_booked = 0;
+  if (writer >= job_.instances.size() ||
+      reason.rfind("barrier:SYNCS.PHASECHK", 0) != 0)
+    return;
+  const auto& wi = job_.instances[writer];
+  if (wi.semantics == kNone32) return;
+  const auto& sm = job_.semantics[wi.semantics];
+  if (!(sm.flags & kSemaFlagWaitOrigin) || !sm.earliest_issue) return;
+  if (!prog_trywait_) return;
+  bool na = false;
+  const auto& rf = rt_.resolve_node(
+      rt_.program(*prog_trywait_).root_node, engine_facts_,
+      "trywait_timeout", nullptr, &na);
+  if (na) return;
+  const auto cap = static_cast<std::uint64_t>(MechanismRuntime::field(
+      rf, TR::ORIGIN_HOLD_CYCLES, 0.0));
+  if (!cap) return;
+  if (w.origin_inst != writer) return;
+  w.origin_pc = sm.earliest_issue;
+  w.origin_cap = cap;
+  w.origin_end = w.origin_issue + cap;
+}
+
+void Simulator::stall_flush(WarpState& w, std::uint64_t now) {
+  if (now <= w.stall_mark) return;
+  if (w.wp_active && w.stall_reason == w.wp_reason && w.wp_free &&
+      w.wp_free > w.stall_mark && w.wp_free < now) {
+    const std::uint64_t free_at = w.wp_free;
+    w.wp_free = 0;
+    stall_flush(w, free_at);
+    w.stall_reason = w.wp_orig;
+    w.wp_active = false;
+  }
+  // an interval whose barrier reason was set over another condition
+  // keeps its cycles on the instruction's own address (no origin
+  // booking: ledger-only change, per-pc totals unchanged)
+  const bool wp_iv = w.wp_active && w.stall_reason == w.wp_reason;
+  const std::uint64_t delta = now - w.stall_mark;
+  const std::uint32_t reason = w.stall_reason;
+  // a control:* interval splits at the issuing instruction's stall
+  // boundary: [stall_mark, min(now, control_stall_end)) is the stall
+  // field and keeps the name control_floor at the same pc; only the
+  // remainder is the mechanism's reason (the event counts on the
+  // mechanism key, not twice)
+  std::uint64_t stall_part = 0;
+  // placement v1/v2 rule T: a control envelope is booked in pieces
+  // across fallthrough hold/resolve and target resolve/refetch
+  const bool branch_pieces =
+      (reason == stall_cbranch_id_ || reason == stall_cbsync_id_) &&
+      (w.control_kind == 1 || w.control_kind == 3) &&
+      (w.branch_hold || w.branch_fresolve || w.branch_resolve);
+  const bool clbar_stall_split =
+      reason == stall_clbar_id_ && w.stall_mark < w.control_stall_end;
+  if (!branch_pieces &&
+      (clbar_stall_split || reason == stall_cbranch_id_ ||
+       reason == stall_cyield_id_ || reason == stall_cbsync_id_ ||
+       (w.control_mech && reason == w.control_mech)) &&
+      w.stall_mark < w.control_stall_end)
+    stall_part = std::min(delta, w.control_stall_end - w.stall_mark);
+  // placement v3 rule F (extended): the part of a control:fence:<class>
+  // interval beyond the FENCE's stall field is booked on the first
+  // waiter of the FENCE's write barrier
+  std::uint64_t book_pc = w.stall_pc;
+  if (w.control_mech && reason == w.control_mech &&
+      reason < stall_names_.size() &&
+      stall_names_[reason].rfind("control:fence:", 0) == 0)
+    book_pc = stall_inst_pc(stall_fence_waiter(w));
+  // the open interval accrues under the reason/pc of the verdict
+  // that started it; a key change opens a new event
+  if (reason == 0) w.stall_dispatch_cycles += delta;
+  else {
+    w.stall_resident_cycles += delta;
+    if (w.stall_first_resident == ~0ull)
+      w.stall_first_resident = now - delta;
+    if (reason == stall_drain_id_)
+      w.stall_drain_cycles += delta;
+  }
+  if (branch_pieces) {
+    const std::uint64_t t0 = w.branch_issue;
+    const std::uint64_t c0 = t0 + 1;
+    struct Piece {
+      std::uint64_t lo, hi, pc;
+      std::uint32_t id;
+    };
+    const std::uint32_t ft_id = stall_id_("control:branch_fallthrough");
+    const std::uint32_t rf_id = stall_id_("control:branch_refetch");
+    const std::uint32_t fres_id = w.branch_fres_reason
+                                      ? w.branch_fres_reason
+                                      : stall_cbranch_id_;
+    auto book_pieces = [&](const Piece* arr, std::size_t n) {
+      for (std::size_t k = 0; k < n; ++k) {
+        const auto& pc = arr[k];
+        const std::uint64_t lo = std::max(pc.lo, w.stall_mark);
+        const std::uint64_t hi = std::min(pc.hi, now);
+        if (hi <= lo) continue;
+        auto& pe = stall_acc_[{pc.pc, pc.id}];
+        pe.cycles += hi - lo;
+        if (pc.pc != w.stall_open_pc || pc.id != w.stall_open_reason) {
+          ++pe.events;
+          w.stall_open_pc = pc.pc;
+          w.stall_open_reason = pc.id;
+        }
+      }
+    };
+    if (!w.branch_redispatch) {
+      const std::uint64_t c1 = std::min(c0 + w.branch_hold, w.branch_end);
+      const std::uint64_t c2 = std::min(c1 + w.branch_fresolve, w.branch_end);
+      const std::uint64_t c3 = std::min(c2 + w.branch_resolve, w.branch_end);
+      const std::uint64_t c4 = std::max(c3, w.branch_end);
+      const Piece pieces[] = {
+          {c0, c1, w.branch_pc + 16,
+           w.branch_resolve > 0 ? ft_id : stall_cfloor_id_},
+          {c1, c2, w.branch_pc + 16, fres_id},
+          {c2, c3, w.stall_pc, stall_cbranch_id_},
+          {c3, c4, w.stall_pc, rf_id},
+          {c4, ~0ull, w.stall_pc, stall_cfloor_id_}};
+      book_pieces(pieces, sizeof(pieces) / sizeof(pieces[0]));
+    } else {
+      const std::uint64_t c1 = std::min(c0 + w.branch_hold, w.branch_end);
+      const std::uint64_t c2 = std::min(c1 + w.branch_fresolve, w.branch_end);
+      const std::uint64_t c3 = std::min(c2 + w.branch_resolve, w.branch_end);
+      const std::uint64_t c4 = std::min(c3 + w.branch_base_refetch, w.branch_end);
+      const std::uint64_t c5 = std::min(c4 + w.branch_split_hold, w.branch_end);
+      const std::uint64_t c6 = std::min(c5 + w.branch_split_fresolve, w.branch_end);
+      const std::uint64_t c7 = w.branch_split_is_brx
+                                   ? std::min(c6 + w.branch_split_resolve, w.branch_end)
+                                   : c6;
+      const std::uint64_t c8 = std::max(c7, w.branch_end);
+      const Piece pieces[] = {
+          {c0, c1, w.branch_pc + 16, ft_id},
+          {c1, c2, w.branch_pc + 16, fres_id},
+          {c2, c3, w.branch_split_pc, stall_cbranch_id_},
+          {c3, c4, w.branch_split_pc, rf_id},
+          {c4, c5, w.branch_split_pc + 16, ft_id},
+          {c5, c6, w.branch_split_pc + 16, stall_cbranch_id_},
+          {c6, c7, w.stall_pc, stall_cbranch_id_},
+          {c7, c8, w.stall_pc, rf_id},
+          {c8, ~0ull, w.stall_pc, stall_cfloor_id_}};
+      book_pieces(pieces, sizeof(pieces) / sizeof(pieces[0]));
+    }
+    w.stall_mark = now;
+    return;
+  }
+  if (stall_part) {
+    const std::uint64_t floor_pc =
+        (clbar_stall_split && w.next_instance < w.end_instance)
+            ? stall_inst_pc(w.next_instance)
+            : w.stall_pc;
+    auto& fe = stall_acc_[{floor_pc, stall_cfloor_id_}];
+    fe.cycles += stall_part;
+    if (clbar_stall_split &&
+        (floor_pc != w.stall_open_pc ||
+         stall_cfloor_id_ != w.stall_open_reason)) {
+      ++fe.events;
+      w.stall_open_pc = floor_pc;
+      w.stall_open_reason = stall_cfloor_id_;
+    }
+  }
+  std::uint64_t cta_wait_part = 0;
+  if (reason == stall_cta_bar_id_ && w.cta_wait.active &&
+      w.cta_wait.wait_end > w.stall_mark) {
+    cta_wait_part = std::min(delta, w.cta_wait.wait_end - w.stall_mark);
+    auto& we = stall_acc_[{w.cta_wait.wait_pc, stall_cfloor_id_}];
+    we.cycles += cta_wait_part;
+    if (w.cta_wait.wait_pc != w.stall_open_pc ||
+        stall_cfloor_id_ != w.stall_open_reason) {
+      ++we.events;
+      w.stall_open_pc = w.cta_wait.wait_pc;
+      w.stall_open_reason = stall_cfloor_id_;
+    }
+  }
+  std::uint64_t at_origin = 0;
+  if (w.origin_pc && reason != 0 && !wp_iv &&
+      stall_names_[reason].rfind("barrier:SYNCS.PHASECHK", 0) == 0 &&
+      w.origin_end > w.stall_mark) {
+    at_origin = std::min(delta, w.origin_end - w.stall_mark);
+    auto& oe = stall_acc_[{w.origin_pc, reason}];
+    oe.cycles += at_origin;
+    // the wait is one event: counted on the key that gets its first
+    // cycle; the interval then counts as open for the key of today
+    if (w.origin_booked == 0 &&
+        (book_pc != w.stall_open_pc || reason != w.stall_open_reason)) {
+      ++oe.events;
+      w.stall_open_pc = book_pc;
+      w.stall_open_reason = reason;
+    }
+    w.origin_booked += at_origin;
+  }
+  const std::uint64_t rem = delta - stall_part - at_origin - cta_wait_part;
+  if ((!clbar_stall_split && cta_wait_part == 0) || rem > 0) {
+    auto& e = stall_acc_[{book_pc, reason}];
+    e.cycles += rem;
+    if (book_pc != w.stall_open_pc ||
+        reason != w.stall_open_reason) {
+      ++e.events;
+      w.stall_open_pc = book_pc;
+      w.stall_open_reason = reason;
+    }
+  }
+  w.stall_mark = now;
+}
+
+// kernel_boundary K4 ledger split: cycles [stall_mark, now) are
+// accrued under control_floor up to EXIT's stall boundary, then
+// exit_branch up to the branch-resolve boundary; the remainder is
+// left open under exit_drain for the caller's flush
+void Simulator::exit_ledger_flush(WarpState& w, std::uint64_t now) {
+  const std::uint64_t floor_end = w.exit_issue_cycle + w.exit_stall;
+  const std::uint64_t br_end = floor_end + exit_branch_cycles_;
+  stall_set_inst(w, "control_floor", w.end_instance - 1);
+  stall_flush(w, std::min(now, floor_end));
+  stall_set_inst(w, "exit_branch", w.end_instance - 1);
+  stall_flush(w, std::min(now, br_end));
+  stall_set_inst(w, "exit_drain", w.end_instance - 1);
 }
 
 void Simulator::step_smsp(std::uint32_t sm, std::uint32_t smsp) {
@@ -3325,16 +5713,127 @@ void Simulator::step_smsp(std::uint32_t sm, std::uint32_t smsp) {
     }
     start = s.last_yield ? (pos + 1) % n : pos;
   }
+  // warp_sched S2: candidate positions of the step in class order
+  // (selection_policy 1); the ring cursor above otherwise
+  const bool classes = policy_.selection_policy == 1;
+  std::size_t ncand = n;
+  if (classes) {
+    auto& ord = order_scratch_;
+    auto& keys = key_scratch_;
+    ord.clear();
+    std::size_t last_at = n;
+    if (s.has_last) {
+      last_at = (s.last_pos < n && s.warps[s.last_pos] == s.last_issued)
+          ? s.last_pos
+          : static_cast<std::size_t>(
+                std::find(s.warps.begin(), s.warps.end(), s.last_issued) -
+                s.warps.begin());
+    }
+    // (a) the holder: H0 the previous cycle's issuer, H1 the last
+    // issuer whenever it issued, H3 none; never a done or yielded warp
+    std::size_t prev_at = n;
+    if (policy_.holder_policy != 3 && last_at < n &&
+        (policy_.holder_policy == 1 || now_ > 0)) {
+      const auto& pw = warps_[s.warps[last_at]];
+      if (!pw.done && !pw.yielded &&
+          (policy_.holder_policy == 1 || pw.issue_stamp == now_ - 1))
+        prev_at = last_at;
+    }
+    // H2: the warps that issued in one of the previous two cycles (not
+    // done, not yielded), the earlier issuer first
+    std::size_t prev_at2 = n;
+    if (policy_.holder_policy == 2) {
+      std::size_t at_old = n, at_new = n;
+      for (std::size_t p = 0; p < n; ++p) {
+        const auto& w = warps_[s.warps[p]];
+        if (w.done || w.yielded || w.issue_stamp == ~0ull) continue;
+        if (now_ >= 1 && w.issue_stamp == now_ - 1) at_new = p;
+        else if (now_ >= 2 && w.issue_stamp == now_ - 2) at_old = p;
+      }
+      prev_at = at_old;
+      prev_at2 = at_new;
+    }
+    if (prev_at < n) ord.push_back(prev_at);
+    if (prev_at2 < n) ord.push_back(prev_at2);
+    if (policy_.normal_order == 0) {
+      keys.clear();
+      for (std::size_t p = 0; p < n; ++p) {
+        const auto& w = warps_[s.warps[p]];
+        if (w.done || w.yielded || p == prev_at || p == prev_at2) continue;
+        keys.emplace_back(w.issue_stamp == ~0ull ? 0 : w.issue_stamp + 1, p);
+      }
+      std::sort(keys.begin(), keys.end());
+      for (const auto& k : keys) ord.push_back(k.second);
+    } else {
+      const std::size_t from = last_at < n ? last_at + 1 : 0;
+      for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t p = (from + k) % n;
+        const auto& w = warps_[s.warps[p]];
+        if (w.done || w.yielded || p == prev_at || p == prev_at2) continue;
+        ord.push_back(p);
+      }
+    }
+    // (c) the yielded warps: Y0 earliest yield first, Y1 latest yield
+    // first (ties by position), Y2 list order behind the last issuer
+    if (policy_.yielded_order == 2) {
+      const std::size_t from = last_at < n ? last_at + 1 : 0;
+      for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t p = (from + k) % n;
+        const auto& w = warps_[s.warps[p]];
+        if (!w.done && w.yielded) ord.push_back(p);
+      }
+    } else if (policy_.yielded_order == 5) {
+      // Y5 largest position * T + cycles since the yield first, ties to
+      // the higher position
+      keys.clear();
+      const std::uint64_t T = policy_.yield_position_cycles;
+      for (std::size_t p = 0; p < n; ++p) {
+        const auto& w = warps_[s.warps[p]];
+        if (w.done || !w.yielded) continue;
+        keys.emplace_back(p * T + (now_ - w.yield_cycle), p);
+      }
+      std::sort(keys.begin(), keys.end(),
+                [](const auto& a, const auto& b) { return a > b; });
+      for (const auto& k : keys) ord.push_back(k.second);
+    } else if (policy_.yielded_order >= 3) {
+      // Y3 highest position first, Y4 lowest position first
+      for (std::size_t k = 0; k < n; ++k) {
+        const std::size_t p = policy_.yielded_order == 3 ? n - 1 - k : k;
+        const auto& w = warps_[s.warps[p]];
+        if (!w.done && w.yielded) ord.push_back(p);
+      }
+    } else {
+      keys.clear();
+      for (std::size_t p = 0; p < n; ++p) {
+        const auto& w = warps_[s.warps[p]];
+        if (w.done || !w.yielded) continue;
+        keys.emplace_back(policy_.yielded_order == 1 ? ~w.yield_cycle
+                                                     : w.yield_cycle, p);
+      }
+      std::sort(keys.begin(), keys.end());
+      for (const auto& k : keys) ord.push_back(k.second);
+    }
+    ncand = ord.size();
+  }
+  auto pos_of = [&](std::size_t c) -> std::size_t {
+    return classes ? order_scratch_[c] : (start + c) % n;
+  };
   std::size_t cursor = 0;
-  for (; cursor < n; ++cursor) {
-    if (issued_slots >= policy_.issue_slots) break;
-    auto& w = warps_[s.warps[(start + cursor) % n]];
+  for (; cursor < ncand; ++cursor) {
+    auto& w = warps_[s.warps[pos_of(cursor)]];
     if (!w.done && w.next_instance >= w.end_instance) {
       // exhaustion is settled post-sweep to keep the original
-      // ordering (barrier exit deductions happen after all steps)
-      just_exhausted_.push_back(s.warps[(start + cursor) % n]);
+      // ordering (barrier exit deductions happen after all steps);
+      // checked before the issue quota: the drain wake is the only
+      // event that lands this warp on `now`, so skipping its push
+      // under a spent quota leaves it parked forever
+      if (!w.exhaust_queued) {
+        w.exhaust_queued = true;
+        just_exhausted_.push_back(s.warps[pos_of(cursor)]);
+      }
       continue;
     }
+    if (issued_slots >= policy_.issue_slots) break;
     if (!eligible(w) || w.issue_stamp == now_) continue;
     w.retry_at = 0;
     // account the cycles since the last verdict into the old bucket
@@ -3343,35 +5842,37 @@ void Simulator::step_smsp(std::uint32_t sm, std::uint32_t smsp) {
     // readiness order (§13.2): dispatch -> collective waits -> try_issue
     if (!w.resident || w.entry_cycle > now_) {
       w.last_wait = WaitBucket::kDispatch;
+      STALL_SET(w, "dispatch");
       if (w.resident) w.retry_at = w.entry_cycle;
       continue;
     }
-    // instruction fetch (§13.13): one ready() per (warp, instance)
+    // instruction fetch (§13.13): one ready() per (warp, instance).
+    // Only record arrival here so collective barriers and the prior
+    // instruction's control floor / branch envelope remain visible
+    // before instruction fetch claims the stall ledger.
     if (fetch_enabled_) {
       const std::uint64_t* ca = code_address_of(w.next_instance);
-      if (ca) {
-        if (w.fetch_instance != w.next_instance) {
-          w.fetch_instance = w.next_instance;
-          const std::uint64_t p = fetch_.parallelism();
-          const std::uint32_t ch = static_cast<std::uint32_t>(
-              (p <= 4 ? w.smsp : w.slot) % p);
-          w.fetch_ready =
-              fetch_.ready(w.sm, w.smsp, ch, *ca, now_,
-                           w.warp_index);
-          if (w.fetch_ready > now_)
-            tele2_[kTele2FetchWaitCycles] += w.fetch_ready - now_;
-        }
-        if (w.fetch_ready > now_) {
-          clear_unit_waiter(w);
-          w.last_wait = WaitBucket::kFetch;
-          w.retry_at = w.fetch_ready;
-          continue;
-        }
+      if (ca && w.fetch_instance != w.next_instance) {
+        w.fetch_instance = w.next_instance;
+        const std::uint64_t p = fetch_.parallelism();
+        const std::uint32_t ch = static_cast<std::uint32_t>(
+            (p <= 4 ? w.smsp : w.slot) % p);
+        w.fetch_ready =
+            fetch_.ready(w.sm, w.smsp, ch, *ca, now_,
+                         w.warp_index);
+        if (w.fetch_ready > now_)
+          tele2_[kTele2FetchWaitCycles] += w.fetch_ready - now_;
       }
     }
     if (w.blocked_until > now_) {
       clear_unit_waiter(w);
       w.last_wait = w.block_bucket;
+      if (stall_on_) {
+        if (w.draining)
+          stall_set_inst(w, "exit_drain", w.end_instance - 1);
+        else
+          stall_set_suspended(w);
+      }
       w.retry_at = w.blocked_until;
       continue;
     }
@@ -3386,6 +5887,7 @@ void Simulator::step_smsp(std::uint32_t sm, std::uint32_t smsp) {
       } else {
         clear_unit_waiter(w);
         w.last_wait = WaitBucket::kCollective;
+        STALL_SET(w, "mbarrier_deferred");
         continue;
       }
     }
@@ -3396,6 +5898,7 @@ void Simulator::step_smsp(std::uint32_t sm, std::uint32_t smsp) {
       } else {
         clear_unit_waiter(w);
         w.last_wait = WaitBucket::kCollective;
+        if (stall_on_) stall_set_cta_barrier(w);
         continue;
       }
     }
@@ -3406,31 +5909,107 @@ void Simulator::step_smsp(std::uint32_t sm, std::uint32_t smsp) {
       } else {
         clear_unit_waiter(w);
         w.last_wait = WaitBucket::kCollective;
+        if (stall_on_) stall_set_last(w, "cluster_barrier");
         continue;
       }
     }
+    if (fetch_enabled_ && w.fetch_instance == w.next_instance &&
+        w.fetch_ready > now_) {
+      if (w.frozen_stall && operand_cfg_.enabled &&
+          operand_cfg_.collector == 5) {
+        const std::uint64_t fe = frozen_end(
+            smsps_[w.sm][w.smsp], w.frozen_issue,
+            w.frozen_issue + w.frozen_stall);
+        if (fe > w.control_floor) w.control_floor = fe;
+        if (fe > w.control_stall_end) w.control_stall_end = fe;
+      }
+      clear_unit_waiter(w);
+      if (w.control_floor > now_) {
+        w.last_wait = WaitBucket::kRegister;
+        if (stall_on_)
+          stall_set(w, w.yield_floor && w.yield_floor == w.control_floor
+                           ? "yield"
+                           : stall_control_reason(w));
+        w.retry_at = std::min(w.fetch_ready, w.control_floor);
+      } else {
+        w.last_wait = WaitBucket::kFetch;
+        STALL_SET(w, "fetch");
+        w.retry_at = w.fetch_ready;
+      }
+      continue;
+    }
+    if (w.entry_fragment_pending) {
+      w.entry_fragment_pending = false;
+      w.control_floor =
+          std::max(w.control_floor, now_ + entry_fragment_wait_cycles_);
+      w.control_stall_end = std::max(w.control_stall_end, w.control_floor);
+      w.ready_at_ = std::max(w.ready_at_, w.control_floor);
+      w.control_kind = 0;
+      w.yield_floor = 0;
+      clear_unit_waiter(w);
+      w.last_wait = WaitBucket::kRegister;
+      STALL_SET(w, "control_floor");
+      w.retry_at = w.control_floor;
+      continue;
+    }
     if (try_issue(w)) {
       s.last_issued = w.warp_index;
-      s.last_pos = (start + cursor) % n;
+      s.last_issue_cycle = now_;
+      s.last_pos = pos_of(cursor);
       s.has_last = true;
       s.last_yield = (job_.templates[
           job_.instances[w.next_instance - 1].template_index].control >>
           4) & 1;
+      w.yielded = s.last_yield;
+      if (w.yielded) w.yield_cycle = now_;
       ++issued_slots;
     } else {
       // a verdict other than "unit busy / outbid" ends the waitership
       if (!w.unit_blocked) clear_unit_waiter(w);
-      if (!policy_.try_next_on_block) break;
+      if (!policy_.try_next_on_block && !w.queue_deferred) break;
     }
   }
   // candidates never tried because the slots ran out may be re-attempted
   // next cycle (they were not proven blocked)
-  for (; cursor < n; ++cursor) {
-    auto& w = warps_[s.warps[(start + cursor) % n]];
+  for (; cursor < ncand; ++cursor) {
+    auto& w = warps_[s.warps[pos_of(cursor)]];
     // retry slots from an earlier round that already fell due are
     // stale — the earliest legal re-attempt is next cycle
-    if (eligible(w) && w.resident && w.retry_at <= now_)
+    if (eligible(w) && w.resident && w.retry_at <= now_) {
+      // the warp was due to be re-judged but never reached: the
+      // span up to its due time stays under the blocking reason,
+      // from the due time on it waits for an issue slot — except a
+      // warp still holding a collective wait (CTA barrier, unreleased
+      // cluster barrier, or unreleased deferred mbarrier): those stay
+      // under their barrier reason until the warp reaches its check
+      // (stage 6B: post-release slot wait stays cta_barrier).
+      bool collective_hold = w.cta_wait.active;
+      if (!collective_hold && w.cluster_wait.active &&
+          !cluster_bar_.wait_ready(seg_of(w), w.cluster_wait.generation, now_))
+        collective_hold = true;
+      if (!collective_hold && w.deferred.active &&
+          w.next_instance == w.deferred.block_index) {
+        const auto* dob = mbar_.find(seg_of(w), w.deferred.object);
+        const bool ready =
+            mbar_.wait_ready(seg_of(w), w.deferred.object,
+                             w.deferred.parity, now_) &&
+            now_ >= (dob ? dob->suspended_release_cycle : 0);
+        if (!ready) collective_hold = true;
+      }
+      if (stall_on_ && w.retry_at && !collective_hold) {
+        stall_flush(w, w.retry_at);
+        if (fetch_enabled_ && w.fetch_instance == w.next_instance &&
+            w.fetch_ready > w.retry_at) {
+          stall_set(w, "fetch");
+        } else {
+          stall_set(w, "issue_slot");
+          stall_wait_priority(
+              w, job_.templates[job_.instances[w.next_instance]
+                                    .template_index]);
+        }
+      }
       w.retry_at = now_ + 1;
+    }
   }
   // this SMSP's next due retry: warps with retry_at == 0 are
   // semantic/event waits — they contribute nothing to advance and
@@ -3509,7 +6088,8 @@ void Simulator::schedule(const Event& e) {
       break;
     case Event::kWarpDone:
       warps_[e.warp].done = true;
-      break;
+      warps_[e.warp].done_cycle = now_;
+      break;  // done warps are already !resident via the drain path
     case Event::kWake:
       break;  // exists only to land `now` on the wake cycle
     case Event::kBarrierRelease:
@@ -3610,6 +6190,8 @@ ResultStats Simulator::run() {
       // only SMSPs with a due retry or an event wake are stepped;
       // ready-warp stats are computed lazily once per (sm, cycle)
       // and only when the axes exist in the job at all
+      cur_sm_ = sm;
+      same_cycle_smsp_mask_ = 0;
       std::uint64_t ready_sm = 0;
       bool stats_done = false;
       for (std::uint32_t sp = 0; sp < smsps_per_sm_; ++sp) {
@@ -3642,9 +6224,27 @@ ResultStats Simulator::run() {
         }
         step_smsp(sm, sp);
       }
+      // same-cycle collective wakes (e.g. the last warpgroup member
+      // completing a wgmma rendezvous on SMSP 3): re-step the marked
+      // SMSPs once at this cycle unless they already issued in it;
+      // the mask is cleared before each pass so this terminates
+      while (same_cycle_smsp_mask_) {
+        const std::uint32_t mask = same_cycle_smsp_mask_;
+        same_cycle_smsp_mask_ = 0;
+        for (std::uint32_t sp = 0; sp < smsps_per_sm_; ++sp) {
+          if (!((mask >> sp) & 1u)) continue;
+          auto& s = smsps_[sm][sp];
+          if (s.warps.empty() || s.last_issue_cycle == now_) continue;
+          s.needs_eval = true;
+          step_smsp(sm, sp);
+        }
+      }
+      cur_sm_ = kNone32;
     }
     for (std::size_t i = 0; i < just_exhausted_.size(); ++i) {
       WarpState& w = warps_[just_exhausted_[i]];
+      w.exhaust_queued = false;
+      const bool was_done = w.done;
       if (w.next_instance >= w.end_instance && !w.done) {
         // barrier participation ends at EXIT, but the warp stays
         // resident until async work in flight has drained (§13.6)
@@ -3653,10 +6253,39 @@ ResultStats Simulator::run() {
           on_warp_exit(w);
         }
         const std::uint64_t drain = std::max(
-            async_.drain_until(w.warp_index), w.inflight_until);
-        if (drain <= now_) {
+            async_.drain_until(w.warp_index, warp_wg_[w.warp_index]),
+            w.inflight_until);
+        // kernel_boundary K4: an EXIT-class last instruction is done
+        // at max(issue + stall + exit_branch_resolve, drain) +
+        // exit_drain_tail; the ledger splits into control_floor /
+        // exit_branch / exit_drain at the same boundaries
+        const bool k4 = exit_k4_ && w.exit_is_exit;
+        const std::uint64_t done_at =
+            k4 ? std::max(w.exit_issue_cycle + w.exit_stall +
+                              exit_branch_cycles_,
+                          drain) +
+                     exit_tail_cycles_
+               : drain;
+        if (done_at <= now_) {
+          if (stall_on_ && k4) exit_ledger_flush(w, now_);
           flush_wait(w, now_);
           w.done = true;
+          w.done_cycle = now_;
+          if (w.resident) {
+            w.resident = false;
+            auto rc = sm_resident_warps_.find(w.sm);
+            if (rc != sm_resident_warps_.end() && rc->second)
+              --rc->second;
+            const std::uint64_t key =
+                (std::uint64_t{w.sm} << 8) | w.smsp;
+            if (auto it = sm_smsp_resident_.find(key);
+                it != sm_smsp_resident_.end() && --it->second == 0) {
+              sm_smsp_resident_.erase(it);
+              auto mask = sm_resident_smsp_mask_.find(w.sm);
+              if (mask != sm_resident_smsp_mask_.end())
+                mask->second &= ~(1u << w.smsp);
+            }
+          }
           // CTA slot frees only when its last warp is done (§13.11);
           // with CTAs queued, the slot becomes placeable only
           // slot_free_to_entry after ITS completion: a release event
@@ -3690,14 +6319,25 @@ ResultStats Simulator::run() {
                                   job_.ctas[w.cta].warp_count);
             }
           }
-        } else if (!w.draining) {
+        } else if (!w.draining || w.blocked_until != done_at) {
+          // re-arm when the drain target moved: the kWake at the old
+          // done_at would land `now` early with nothing to settle,
+          // and the stale-wake purge then drops it for good
+          const bool was_draining = w.draining;
           w.draining = true;
-          w.blocked_until = drain;
+          w.blocked_until = done_at;
           w.block_bucket = WaitBucket::kCollective;
-          enqueue(Event::kWake, drain, w.warp_index, 0, 0);
+          // stall ledger: the drain wait is attributed to the EXIT
+          // instruction's pc (w.next_instance already ran past it);
+          // K4 opens under control_floor (the stall segment), later
+          // segments are split at exit_ledger_flush
+          if (stall_on_ && !was_draining)
+            stall_set_inst(w, k4 ? "control_floor" : "exit_drain",
+                           w.end_instance - 1);
+          enqueue(Event::kWake, done_at, w.warp_index, 0, 0);
         }
       }
-      if (w.done) {
+      if (!was_done && w.done) {
         const std::uint32_t jx = just_exhausted_[i];
         if (jx < active_pos_.size() &&
             active_pos_[jx] < active_.size() &&
@@ -3766,13 +6406,43 @@ ResultStats Simulator::run() {
   }
   tele2_[kTele2LifecycleEnvelope] = envelope;
   for (auto& w : warps_)
-    if (!w.done) flush_wait(w, now_);
+    if (!w.done) {
+      if (stall_on_ && exit_k4_ && w.exit_is_exit &&
+          w.next_instance >= w.end_instance)
+        exit_ledger_flush(w, now_);
+      w.done_cycle = now_;
+      flush_wait(w, now_);
+    }
   tele2_[kTele2FetchL0Hits] = fetch_.l0_hits;
   tele2_[kTele2FetchL1Lines] = fetch_.l1_lines;
   tele2_[kTele2FetchL2Lines] = fetch_.l2_lines;
   tele2_[kTele2FetchColdLines] = fetch_.cold_lines;
   arch_->collect_tele(out_.tele);
-  out_.cycles = now_ + envelope;
+  // kernel_boundary K2: cycles = the largest number of active cycles
+  // of any SM, an SM being active while at least one warp is resident
+  // on it (interval [entry_cycle, done)); the old definition (last
+  // completion + envelope) stays in TELE
+  tele2_[kTele2LastCompletionCycle] = now_ + envelope;
+  {
+    std::vector<std::vector<std::pair<std::uint64_t, std::uint64_t>>>
+        sm_span(smsps_.size());
+    for (const auto& w : warps_)
+      if ((w.done || w.resident) && w.sm < sm_span.size() &&
+          w.done_cycle > w.entry_cycle)
+        sm_span[w.sm].emplace_back(w.entry_cycle, w.done_cycle);
+    std::uint64_t active = 0;
+    for (auto& spans : sm_span) {
+      std::sort(spans.begin(), spans.end());
+      std::uint64_t cur_b = 0, cur_e = 0, total = 0;
+      for (const auto& [b, e] : spans) {
+        if (b > cur_e) { total += cur_e - cur_b; cur_b = b; }
+        cur_e = std::max(cur_e, e);
+      }
+      total += cur_e - cur_b;
+      active = std::max(active, total);
+    }
+    out_.cycles = active;
+  }
   for (std::uint32_t sm = 0; sm < smsps_.size(); ++sm)
     for (std::uint32_t sp = 0; sp < smsps_per_sm_; ++sp) {
       const auto& s = smsps_[sm][sp];
@@ -3830,6 +6500,7 @@ ResultStats Simulator::run() {
     for (std::uint32_t c = 0; c < std::size(g4); ++c)
       if (g4[c]) out_.tele.push_back({4, c, g4[c]});
   }
+  if (stall_on_) write_stall_ledger();
   return out_;
 }
 
@@ -3846,9 +6517,12 @@ bool Simulator::mbarrier_arrive(std::uint32_t segment,
 
 bool Simulator::mbarrier_complete_tx(std::uint32_t segment,
                                      std::uint32_t object,
-                                     std::uint64_t bytes) {
-  if (mbar_.complete_tx(segment, object, bytes, now_)) {
-    mbarrier_phase_complete(segment, object);
+                                     std::uint64_t bytes,
+                                     bool by_syncs,
+                                     std::uint64_t cycle) {
+  if (mbar_.complete_tx(segment, object, bytes,
+                        cycle ? cycle : now_)) {
+    mbarrier_phase_complete(segment, object, by_syncs);
     return true;
   }
   return false;

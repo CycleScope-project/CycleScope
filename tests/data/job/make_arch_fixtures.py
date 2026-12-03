@@ -152,7 +152,60 @@ def h7():
     s.inst.append((fill, NONE, NONE, len(s.inst)))
     s.warps.append((0, 0, 0, 0, first, 6))
     s.cta(0, 0, 0, 1, 0)
+    # code map for the stall-ledger pc assertion (fence at 0x1040)
+    for i in range(len(s.inst)):
+        s.code.append((i, 0, 0x1000 + 16 * i))
     # schema-29 leaf: latency 10, drains 128 / 51.2 B/c, cap 19405
+    s.uses.append((s.leaf_node(
+        29, {0: 1.0, 1: 10.0, 2: 128.0, 3: 51.2, 4: 19405.0}),
+        0, b"\0" * 3, 0, 29, 0, 0, 0))
+    return s.build()
+
+
+def h7b():
+    # WP-3 asymmetric proxy_fence: warp 0 has 0 STS + fence, warp 1 has 4x STS.
+    # Warp 0 must only pay latency_cycles (10), not warp 1's STS drain.
+    s = new_seg()
+    sts = s.template("STS", svc=SVC4)
+    fen = s.template("FENCE.PROXY", svc=SVC4)
+    fill = s.template("FILL", svc=SVC4)
+    sf = s.semantic(K_DESC_VIS, 0, (5, 0, 0))
+    w0 = len(s.inst)
+    s.inst.append((fill, NONE, NONE, len(s.inst)))
+    s.inst.append((fen, sf, NONE, len(s.inst)))
+    s.inst.append((fill, NONE, NONE, len(s.inst)))
+    s.warps.append((0, 0, 0, 0, w0, 3))
+    w1 = len(s.inst)
+    for _ in range(4):
+        _sts(s, sts, 32)
+    s.inst.append((fill, NONE, NONE, len(s.inst)))
+    s.warps.append((0, 1, 1, 1, w1, 5))
+    s.cta(0, 0, 0, 2, 0)
+    s.uses.append((s.leaf_node(
+        29, {0: 1.0, 1: 10.0, 2: 128.0, 3: 51.2, 4: 19405.0}),
+        0, b"\0" * 3, 0, 29, 0, 0, 0))
+    return s.build()
+
+
+def h7c():
+    # WP-3 MEMBAR.ALL.CTA + FENCE.VIEW.ASYNC.S: MEMBAR drains STS so
+    # FENCE.PROXY does not re-suspend with suspended:descriptor_visibility.
+    s = new_seg()
+    sts = s.template("STS", svc=SVC4)
+    mb = s.template("MEMBAR.ALL.CTA", svc=SVC4)
+    fen = s.template("FENCE.PROXY", svc=SVC4)
+    fill = s.template("FILL", svc=SVC4)
+    sf = s.semantic(K_DESC_VIS, 0, (5, 0, 0))
+    first = len(s.inst)
+    for _ in range(4):
+        _sts(s, sts, 32)
+    s.inst.append((mb, NONE, NONE, len(s.inst)))
+    s.inst.append((fen, sf, NONE, len(s.inst)))
+    s.inst.append((fill, NONE, NONE, len(s.inst)))
+    s.warps.append((0, 0, 0, 0, first, 7))
+    s.cta(0, 0, 0, 1, 0)
+    for i in range(len(s.inst)):
+        s.code.append((i, 0, 0x1000 + 16 * i))
     s.uses.append((s.leaf_node(
         29, {0: 1.0, 1: 10.0, 2: 128.0, 3: 51.2, 4: 19405.0}),
         0, b"\0" * 3, 0, 29, 0, 0, 0))
@@ -221,6 +274,7 @@ def h2():
 # ---- Blackwell (b300) fixtures ----
 K_UMMA = 23; K_UMMA_COMMIT = 24
 K_TMEM_ALLOC = 25; K_TMEM_DEALLOC = 26; K_TMEM_WAIT = 31
+K_TMEM_LOAD = 28; K_TMEM_STORE = 29; K_TMEM_COPY = 30
 K_CLC = 32; K_STAS = 33
 K_MBI = 1; K_MBW = 4; K_MBETX = 3
 
@@ -380,6 +434,204 @@ def h10():
 
 
 
+def wgmma_steal_s1_fp_only():
+    # wgmma_timing v3 S1: the issue floors apply only to FP-unit
+    # instructions.  Two warpgroups, one wgmma each (completion 500):
+    # wg0 streams integer IMAD (resource alu_smsp), wg1 streams FFMA
+    # (resource fma_smsp); both streams are 1-read round-robin
+    s = new_seg()
+    s.operand_read(1.0, 2.0, 2.0)
+    int_svc = {**SVC4, 10: 1.0}   # alu_smsp
+    fp_svc = {**SVC4, 10: 2.0}    # fma_smsp
+    ti = [s.template("IMAD", svc=int_svc, dst=[32 + i], src=[32 + i])
+          for i in range(8)]
+    tf = [s.template("FFMA", svc=fp_svc, dst=[32 + i], src=[32 + i])
+          for i in range(8)]
+    wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
+    for wi in range(8):
+        first = len(s.inst)
+        wg = s.template("WGMMA",
+                        timing=((64, {0: 500.0, 1: 1.0}), _STEAL),
+                        svc=SVC4)
+        s.instance(wg, wgm)
+        stream = ti if wi < 4 else tf
+        for k in range(32):
+            s.instance(stream[k % 8])
+        s.warps.append((0, wi, wi, wi % 4, first, 33))
+    s.cta(0, 0, 0, 8, 0)
+    return s.build()
+
+
+def wgmma_steal_s2_release():
+    # wgmma_timing v3 S2: an op counts as in flight for the floors
+    # from the release of its queue entry (pipe start + first
+    # release 27 with the queue fields on) until its completion.
+    # 1 warpgroup, 1 wgmma (beat 64, completion 42, queue depth 6,
+    # first release 27, min interval 24, floor 2), then a 1-read
+    # FFMA stream: before the entry's release the stream pays no
+    # floor, after it pays floor 2
+    s = new_seg()
+    s.operand_read(1.0, 2.0, 2.0)
+    fp_svc = {**SVC4, 10: 2.0}
+    tf = [s.template("FFMA", svc=fp_svc, dst=[32 + i], src=[32 + i])
+          for i in range(8)]
+    wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
+    for wi in range(4):
+        first = len(s.inst)
+        wg = s.template(
+            "WGMMA",
+            timing=((64, {0: 42.0, 1: 1.0}),
+                    (63, {0: 64.0, 1: 1.0}),
+                    (44, {0: 2.0, 1: 1.0, 33: 6.0, 34: 27.0, 38: 24.0})),
+            svc=SVC4)
+        s.instance(wg, wgm)
+        for k in range(48):
+            s.instance(tf[k % 8])
+        s.warps.append((0, wi, wi, wi % 4, first, 49))
+    s.cta(0, 0, 0, 4, 0)
+    return s.build()
+
+
+def _c5_wgmma(s):
+    return s.template("WGMMA",
+                      timing=((64, {0: 500.0, 1: 1.0}), _STEAL),
+                      svc=SVC4)
+
+
+def wgmma_dispatch_c5_s1_self():
+    # wgmma_dispatch_v2 C5-1: collector 5 + self-WG s=1 fma_smsp stream
+    s = new_seg()
+    s.operand_read(1.0, 1.0, 5.0, read_latency=5.0, queue_entries=6.0)
+    ts = [s.template("FADD", control=1, svc={1: 4.0, 2: 4.0, 7: 1.0, 10: 2.0},
+                     dst=[32 + i], src=[32 + i, 64 + i]) for i in range(8)]
+    wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
+    wg = _c5_wgmma(s)
+    for wi in range(4):
+        first = len(s.inst)
+        s.instance(wg, wgm)
+        for k in range(32):
+            s.instance(ts[k % 8])
+        s.warps.append((0, wi, wi, wi % 4, first, 33))
+    s.cta(0, 0, 0, 4, 0)
+    return s.build()
+
+
+def wgmma_dispatch_c5_s1_other():
+    # wgmma_dispatch_v2 C5-2: collector 5 + other-WG s=1 fma_smsp stream (SM-wide)
+    s = new_seg()
+    s.operand_read(1.0, 1.0, 5.0, read_latency=5.0, queue_entries=6.0)
+    fill = s.template("FILL", svc=SVC4)
+    lead = s.template("FILL", control=4, svc=SVC4)
+    ts = [s.template("FADD", control=1, svc={1: 4.0, 2: 4.0, 7: 1.0, 10: 2.0},
+                     dst=[32 + i], src=[32 + i, 64 + i]) for i in range(8)]
+    wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
+    wt = s.semantic(K_WG_WAIT, 0, (0, 0))
+    wg = _c5_wgmma(s)
+    for wi in range(8):
+        first = len(s.inst)
+        if wi < 4:
+            s.instance(wg, wgm)
+            s.instance(fill, wt)
+            s.warps.append((0, wi, wi, wi % 4, first, 2))
+        else:
+            s.instance(lead)
+            for k in range(32):
+                s.instance(ts[k % 8])
+            s.warps.append((0, wi, wi, wi % 4, first, 33))
+    s.cta(0, 0, 0, 8, 0)
+    return s.build()
+
+
+def wgmma_dispatch_c5_alu_s2():
+    # wgmma_dispatch_v2 C5-3: collector 5 + self-WG s=2 alu_smsp stream
+    s = new_seg()
+    s.operand_read(1.0, 1.0, 5.0, read_latency=5.0, queue_entries=6.0)
+    ts = [s.template("IADD3", control=2, svc={1: 4.0, 2: 4.0, 7: 2.0, 10: 1.0},
+                     dst=[32 + i], src=[32 + i, 64 + i]) for i in range(8)]
+    wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
+    wg = _c5_wgmma(s)
+    for wi in range(4):
+        first = len(s.inst)
+        s.instance(wg, wgm)
+        for k in range(32):
+            s.instance(ts[k % 8])
+        s.warps.append((0, wi, wi, wi % 4, first, 33))
+    s.cta(0, 0, 0, 4, 0)
+    return s.build()
+
+
+def wgmma_dispatch_c5_alu_2w_s4():
+    # wgmma_dispatch_v2 C5-4: collector 5 + 2 co-resident WGs (2 warps/SMSP)
+    # streaming s=4 alu_smsp FMNMX during SM-wide active WGMMA
+    s = new_seg()
+    s.operand_read(1.0, 1.0, 5.0, read_latency=5.0, queue_entries=6.0)
+    fill = s.template("FILL", svc=SVC4)
+    ts = [s.template("FMNMX", control=4, svc={1: 4.0, 2: 4.0, 7: 2.0, 10: 1.0},
+                     dst=[32], src=[32]) for _ in range(1)]
+    wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
+    wt = s.semantic(K_WG_WAIT, 0, (0, 0))
+    wg = _c5_wgmma(s)
+    for wi in range(12):
+        first = len(s.inst)
+        if wi < 4:
+            s.instance(wg, wgm)
+            s.instance(fill, wt)
+            s.warps.append((0, wi, wi, wi % 4, first, 2))
+        else:
+            for _ in range(32):
+                s.instance(ts[0])
+            s.warps.append((0, wi, wi, wi % 4, first, 32))
+    s.cta(0, 0, 0, 12, 0)
+    return s.build()
+
+
+def wgmma_dispatch_c5_uni():
+    # wgmma_dispatch_v2 C5-5: collector 5 + uniform_smsp s=2 stream (unaffected)
+    s = new_seg()
+    s.operand_read(1.0, 1.0, 5.0, read_latency=5.0, queue_entries=6.0)
+    tu = s.template("UIADD3", control=2, svc={1: 4.0, 2: 4.0, 7: 2.0, 10: 5.0},
+                    dst=[256], src=[256, 257])
+    wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
+    wg = _c5_wgmma(s)
+    for wi in range(4):
+        first = len(s.inst)
+        s.instance(wg, wgm)
+        for _ in range(32):
+            s.instance(tu)
+        s.warps.append((0, wi, wi, wi % 4, first, 33))
+    s.cta(0, 0, 0, 4, 0)
+    return s.build()
+
+
+def wgmma_dispatch_c5_depbar_not_hijacked():
+    # collector 5 + WG0 parked on WARPGROUP.DEPBAR 0 while WG1 streams s=2
+    # alu_smsp IADD3 (stalled read stage must NOT hijack warpgroup_wait)
+    s = new_seg()
+    s.operand_read(1.0, 1.0, 5.0, read_latency=5.0, queue_entries=6.0)
+    fill = s.template("FILL", svc=SVC4)
+    lead = s.template("FILL", control=4, svc=SVC4)
+    dep = s.template("WARPGROUP.DEPBAR", svc=SVC4)
+    ts = [s.template("IADD3", control=2, svc={1: 4.0, 2: 4.0, 7: 2.0, 10: 1.0},
+                     dst=[32 + i], src=[32 + i, 64 + i]) for i in range(8)]
+    wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
+    wt = s.semantic(K_WG_WAIT, 0, (0, 0))
+    wg = _c5_wgmma(s)
+    for wi in range(8):
+        first = len(s.inst)
+        if wi < 4:
+            s.instance(wg, wgm)
+            s.instance(dep, wt)
+            s.instance(fill)
+            s.warps.append((0, wi, wi, wi % 4, first, 3))
+        else:
+            s.instance(lead)
+            for k in range(32):
+                s.instance(ts[k % 8])
+            s.warps.append((0, wi, wi, wi % 4, first, 33))
+    s.cta(0, 0, 0, 8, 0)
+    return s.build()
+
+
 
 
 # ---- wgmma register-file issue steal (protocol-v3 C3 / C4) ----------
@@ -406,15 +658,18 @@ def _stream_templates(s, reads, reuse_two=False, svc=None):
             src = [32 + i, 64 + i, 96 + i]
             if reuse_two:
                 src = [(32 + i, 1), (64 + i, 1), 96 + i]
+        fp_svc = dict(svc or SVC4)
+        fp_svc[10] = 2.0  # IT::RESOURCE = fma_smsp: the steal floors
+        # (wgmma_timing v3 S1) apply only to FP-unit instructions
         ts.append(s.template("FADD" if reads == 1 else "FFMA",
-                             svc=svc or SVC4, dst=dst, src=src))
+                             svc=fp_svc, dst=dst, src=src))
     return ts
 
 
 def _chain_template(s):
     # dependent chain: dst feeds the next instruction, result
     # latency 4 -> every issue is triggered by reg_ready == now
-    return s.template("FFMA", svc={1: 4.0, 2: 4.0, 7: 4.0},
+    return s.template("FFMA", svc={1: 4.0, 2: 4.0, 7: 4.0, 10: 2.0},
                       dst=[16], src=[16, 17, 18])
 
 
@@ -610,7 +865,8 @@ def h19():
     steal = (44, {0: 2.0, 1: 1.0, 5: 1.0, 6: 4.0, 7: 1.0})
     ts = []
     for i in range(8):
-        ts.append(s.template("FMUL", svc=SVC4, dst=[32 + i],
+        ts.append(s.template("FMUL", svc={**SVC4, 10: 2.0},
+                             dst=[32 + i],
                              src=[(32 + i, 4), 64 + i]))
     wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
     for wi in range(4):
@@ -633,7 +889,8 @@ def h20():
     steal = (44, {0: 2.0, 1: 1.0, 5: 1.0, 6: 4.0, 7: 1.0})
     ts = []
     for i in range(8):
-        ts.append(s.template("FMUL", svc=SVC4, dst=[32 + i],
+        ts.append(s.template("FMUL", svc={**SVC4, 10: 2.0},
+                             dst=[32 + i],
                              src=[32 + i, 64 + i]))
     wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
     for wi in range(4):
@@ -655,7 +912,8 @@ def h21():
     s.operand_read(1.0, 2.0, 2.0)
     ts = []
     for i in range(8):
-        ts.append(s.template("FMUL", svc=SVC4, dst=[32 + i],
+        ts.append(s.template("FMUL", svc={**SVC4, 10: 2.0},
+                             dst=[32 + i],
                              src=[32 + i, 64 + i]))
     wgm = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
     for wi in range(4):
@@ -704,15 +962,21 @@ def _queue_warp(s, mq_class, delay=38.0, count=8):
     # a second warpgroup's warp on SMSP 0: a single latency-`delay`
     # producer parks the warp's first queue-class evaluation inside
     # the owner's held window without consuming SMSP issue slots,
-    # then `count` queue-class instances (register dependency on r9)
+    # then `count` queue-class instances.  issue_rules v1: the
+    # dependency rides write barrier 1 (R1 dropped register
+    # tracking); the NOP puts the first evaluation at delay + 2 so
+    # R3 sees the raise
     delay_t = s.template("FILL", svc={1: delay, 2: 1.0, 7: 1.0},
-                         dst=[9])
-    mqt = s.template(mq_class, svc=SVC4, src=[9])
+                         dst=[9], scoreboard_write=1)
+    nop = s.template("NOP", control=1)
+    mqt = s.template(mq_class, svc=SVC4, src=[9],
+                     scoreboard_wait_mask=0x2)
     first = len(s.inst)
     s.instance(delay_t)
+    s.instance(nop)
     for _ in range(count):
         s.instance(mqt)
-    s.warps.append((0, 4, 4, 0, first, 1 + count))
+    s.warps.append((0, 4, 4, 0, first, 2 + count))
 
 
 def w1():
@@ -905,6 +1169,194 @@ def b13():
     return _operand_path((6, 1, 2, (128 << 32) | 128, 0), 64.0,
                          tensor_k=None)
 
+
+def _schema31_timing(s):
+    # tmem_basic_timing v1 values used by the focused T1/T2 fixtures.
+    s.uses.append((s.leaf_node(31, {
+        0: 512.0, 1: 11.0, 2: 3.0, 3: 4.0, 4: 2.0, 5: 13.0,
+        6: 6.0, 7: 4.0, 8: 6.0, 9: 0.5, 10: 36.0, 11: 11.0,
+        12: 7.0, 13: 8.0, 14: 5.0, 15: 15.0, 16: 2.0,
+        17: 86.0, 18: 0.75, 19: 40.0}), 0, b"\0" * 3,
+        0, 31, 0, 0, 0))
+
+
+def b16():
+    # T1 LDTM: warp 1's load reaches the same SMSP pipe while warp
+    # 0's service-16 occupancy is still active; both destination
+    # readers wait on the write barrier rather than on the
+    # instruction's service latency.
+    s = Seg(1, 2)
+    ld = s.template("LDTM", timing=((52, {0: 10.0, 1: 1.0, 32: 16.0}),),
+                    svc=SVC4, dst=[1], src=[9], control=2, scoreboard_write=1)
+    pre = s.template("PRE", svc={1: 6.0, 2: 1.0, 7: 1.0}, dst=[9])
+    rd = s.template("USE", svc=SVC4, src=[1], scoreboard_wait_mask=0x2)
+    sl = s.semantic(K_TMEM_LOAD, 0, (0, 0))
+    s.warp(0, 0, 0, [(ld, sl), (rd, None)])
+    s.warp(0, 1, 4, [(pre, None), (ld, sl), (rd, None)])
+    s.cta(0, 0, 0, 2, 0)
+    _schema31_timing(s)
+    return s.build()
+
+
+def b17():
+    # T1 STTM read barrier: with completion 12 and lead 3 the barrier
+    # waiter is released about nine cycles after the store's pipe
+    # start, before the store completion itself.
+    s = Seg(1, 1)
+    st = s.template("STTM", timing=((53, {0: 12.0, 1: 1.0, 32: 4.0}),),
+                    svc=SVC4, src=[5], control=2, scoreboard_read=1)
+    wt = s.template("USE", svc=SVC4, scoreboard_wait_mask=0x2)
+    ss = s.semantic(K_TMEM_STORE, 0, (0, 0))
+    s.warp(0, 0, 0, [(st, ss), (wt, None)])
+    s.cta(0, 0, 0, 1, 0)
+    _schema31_timing(s)
+    return s.build()
+
+
+def b18():
+    # T1 FENCE.VIEW.ASYNC.T: the fence issues at once and raises its
+    # write barrier at the later of empty-fence 11 and the outstanding
+    # STTM completion; the waiter behind the barrier carries the wait.
+    s = Seg(1, 1)
+    st = s.template("STTM", timing=((53, {0: 20.0, 1: 1.0, 32: 4.0}),),
+                    svc=SVC4, src=[5], scoreboard_read=1)
+    fen = s.template("FENCE.VIEW.ASYNC.T", svc=SVC4, control=2, scoreboard_write=1)
+    wt = s.template("USE", svc=SVC4, scoreboard_wait_mask=0x2)
+    ss = s.semantic(K_TMEM_STORE, 0, (0, 0))
+    sf = s.semantic(K_TMEM_WAIT, 0, (0, 0))
+    s.warp(0, 0, 0, [(st, ss), (fen, sf), (wt, None)])
+    s.cta(0, 0, 0, 1, 0)
+    _schema31_timing(s)
+    return s.build()
+
+
+def b19():
+    # T2 admission: six UTCCP commands into an L1 of depth four.  The
+    # fifth cannot issue until the first head reaches L2 after the
+    # 12-cycle L1 latency.
+    s = Seg(1, 1)
+    cp = s.template("UTCCP", timing=((55, {0: 10.0, 1: 1.0}),), svc=SVC4)
+    sc = s.semantic(K_TMEM_COPY, 0, ((4 << 16) | 128, 1))
+    s.warp(0, 0, 0, [(cp, sc)] * 6)
+    s.cta(0, 0, 0, 1, 0)
+    _schema31_timing(s)
+    return s.build()
+
+
+def b20():
+    # T2 UTCBAR: copies occupy both L2 slots; the commit remains FIFO-
+    # blocked behind them, consumes no L2 slot once transferred, and
+    # its deferred arrive wakes a warp parked in the mbarrier wait.
+    s = Seg(1, 2)
+    fill = s.template("FILL", svc=SVC4)
+    cp = s.template("UTCCP", timing=((55, {0: 80.0, 1: 1.0}),), svc=SVC4)
+    commit = s.template("UTCBAR", timing=((51, {0: 5.0, 1: 1.0}),), svc=SVC4)
+    init = s.semantic(K_MBI, 0, (0, 1, 0, 0))
+    copy = s.semantic(K_TMEM_COPY, 0, ((4 << 16) | 128, 1))
+    done = s.semantic(K_UMMA_COMMIT, 0, (0, 1, 0, 0))
+    wait = s.semantic(K_MBW, 0, (0, 0, 0, 0))
+    s.warp(0, 0, 0, [(fill, init), (cp, copy), (cp, copy),
+                     (commit, done), (fill, None)])
+    s.warp(0, 1, 1, [(fill, wait), (fill, None)])
+    s.cta(0, 0, 0, 2, 0)
+    _schema31_timing(s)
+    return s.build()
+
+
+def b21():
+    # T2 SM sharing: two producer warps on one SM share the same L2
+    # occupancy cap while keeping independent per-warp L1 FIFOs.
+    s = Seg(1, 2)
+    cp = s.template("UTCCP", timing=((55, {0: 30.0, 1: 1.0}),), svc=SVC4)
+    sc = s.semantic(K_TMEM_COPY, 0, ((4 << 16) | 128, 1))
+    s.warp(0, 0, 0, [(cp, sc)] * 5)
+    s.warp(0, 1, 1, [(cp, sc)] * 5)
+    s.cta(0, 0, 0, 2, 0)
+    _schema31_timing(s)
+    return s.build()
+
+
+def b22():
+    # T2v2 cta_group::2 bypass: ten back-to-back pair-leader MMAs fill
+    # only the per-warp L1.  They never consume the cta_group::1 L2 cap,
+    # so after the first four the queue advances at the six-cycle MMA
+    # drain rate rather than at the operand-read/L2 release frontier.
+    s = Seg(1, 1)
+    fields = {0: 128.0, 1: 1.0, 9: 64.0}
+    facts = (("tensor_k", 8),)
+    mma = s.template("UTCHMMA.2CTA", timing=((63, fields, facts),
+                                      (64, {0: 7.0, 1: 0.0})), svc=SVC4)
+    su = s.semantic(K_UMMA, 0, (1, 2, 1, (256 << 32) | 256, 0))
+    s.warp(0, 0, 0, [(mma, su)] * 10)
+    s.cta(0, 0, 0, 1, 0, cta_group=2, is_pair_leader=1)
+    _schema31_timing(s)
+    return s.build()
+
+
+def b24():
+    # T2v3 pair queue: a deep cta_group::2 MMA burst fills the SM pair
+    # queue after the per-warp L1.  The later MMAs wait on release events
+    # at 86 + 0.75 * operand-read cycles after their tensor-pipe starts.
+    # The reference model is:
+    # python3 tools/microbench/tcgen05_queue/model.py MMMMMMMMMMMMMMMMMMMMMMMMMB --cg 2 --beat 128 --op 64 --copy 8.26
+    # (25 MMAs + commit; the twenty-sixth command is the commit)
+    s = Seg(1, 1)
+    fields = {0: 128.0, 1: 1.0, 9: 64.0}
+    facts = (("tensor_k", 8),)
+    mma = s.template("UTCHMMA.2CTA", timing=((63, fields, facts),
+                                      (64, {0: 7.0, 1: 0.0})), svc=SVC4)
+    commit = s.template("UTCBAR.2CTA", timing=((51, {0: 5.0, 1: 1.0}),), svc=SVC4)
+    fill = s.template("FILL", svc=SVC4)
+    init = s.semantic(K_MBI, 0, (0, 1, 0, 0))
+    su = s.semantic(K_UMMA, 0, (1, 2, 1, (256 << 32) | 256, 0))
+    done = s.semantic(K_UMMA_COMMIT, 0, (0, 2, 0, 0))
+    s.warp(0, 0, 0, [(fill, init)] + [(mma, su)] * 25 + [(commit, done)])
+    s.cta(0, 0, 0, 1, 0, cta_group=2, is_pair_leader=1)
+    _schema31_timing(s)
+    return s.build()
+
+
+def b25():
+    # T2v3 departing-kind drain: copies drain at their own four-cycle
+    # interval after the copy latency, while MMAs use the seven-cycle
+    # cta_group::2 MMA drain.  The reference model is:
+    # python3 tools/microbench/tcgen05_queue/model.py CCCMMB --cg 2 --beat 128 --op 64 --copy 8.26
+    s = Seg(1, 1)
+    cp = s.template("UTCCP.2CTA", timing=((55, {0: 8.26, 1: 1.0},
+                                           (("cta_group", 2),)),), svc=SVC4)
+    fields = {0: 128.0, 1: 1.0, 9: 64.0}
+    facts = (("tensor_k", 8),)
+    mma = s.template("UTCHMMA.2CTA", timing=((63, fields, facts),
+                                      (64, {0: 7.0, 1: 0.0})), svc=SVC4)
+    commit = s.template("UTCBAR.2CTA", timing=((51, {0: 5.0, 1: 1.0}),), svc=SVC4)
+    copy = s.semantic(K_TMEM_COPY, 0, ((4 << 16) | 128, 2))
+    su = s.semantic(K_UMMA, 0, (1, 2, 1, (256 << 32) | 256, 0))
+    fill = s.template("FILL", svc=SVC4)
+    init = s.semantic(K_MBI, 0, (0, 1, 0, 0))
+    done = s.semantic(K_UMMA_COMMIT, 0, (0, 2, 0, 0))
+    s.warp(0, 0, 0, [(fill, init), (cp, copy), (cp, copy), (cp, copy),
+                     (mma, su), (mma, su), (commit, done)])
+    s.cta(0, 0, 0, 1, 0, cta_group=2, is_pair_leader=1)
+    _schema31_timing(s)
+    return s.build()
+
+
+def b23():
+    # T2v2 cta_group::1 operand-read L2: f16 m128 n128 k12 at 64 B/cyc
+    # is a 96-cycle operand-read inside a 128-cycle beat.  L2 release is
+    # the constant 36 cycles after each serialized operand-read start,
+    # not ratio*beat and not the full beat.
+    s = Seg(1, 1)
+    fields = {0: 128.0, 1: 1.0, 9: 64.0}
+    facts = (("tensor_k", 12),)
+    mma = s.template("UTCHMMA", timing=((63, fields, facts),
+                                      (64, {0: 7.0, 1: 0.0})), svc=SVC4)
+    su = s.semantic(K_UMMA, 0, (1, 1, 1, (128 << 32) | 128, 0))
+    s.warp(0, 0, 0, [(mma, su)] * 8)
+    s.cta(0, 0, 0, 1, 0)
+    _schema31_timing(s)
+    return s.build()
+
 def _serial_mma(beat, rate, tensor_k=64):
     # two back-to-back MMAs + commit + waiter, no copy: with a
     # fractional beat the operand path must end on the same integer
@@ -937,11 +1389,157 @@ def b15():
     # same shape, leaf without the operand-read field (old rule)
     return _serial_mma(43.9, None)
 
+def wgmma_mio_queue_8():
+    # wgmma_timing v4: 1 warpgroup, 8 back-to-back HGMMA in one commit
+    # group (no per-op commit), beat 64 / completion 42 / stall 4,
+    # per-SM MIO command queue depth 6, first release ss 27, minimum
+    # release interval 24 (fields 32/33/37 on the kind-44 row); only
+    # the first warp waits for the queue
+    s = new_seg()
+    wg = s.template(
+        "WGMMA", control=4,
+        timing=((64, {0: 42.0, 1: 1.0}),
+                (63, {0: 64.0, 1: 1.0}),
+                (44, {1: 1.0, 33: 6.0, 34: 27.0, 38: 24.0})),
+        svc=SVC4)
+    wgm = s.semantic(K_WGMMA, F_OPENER, (0, 0, 0))
+    wgm_plain = s.semantic(K_WGMMA, 0, (0, 0, 0))
+    for wi in range(4):
+        first = len(s.inst)
+        for k in range(8):
+            s.instance(wg, wgm if k == 0 else wgm_plain)
+        s.warps.append((0, wi, wi, wi % 4, first, 8))
+    s.cta(0, 0, 0, 4, 0)
+    return s.build()
+
+
+def wgmma_perop_limit7():
+    # wgmma_timing v4: 1 warpgroup, 8 HGMMA with per-op commit groups,
+    # pending_commit_groups_limit 7 (field 11), same op shape; the
+    # GROUP_OPENER sits on op 1 only so ops 2-8 are no meeting points
+    # and warps 2-4 run ahead of the first warp's launches — op 8 is
+    # held for every warp by the commit-group limit until op 1
+    # completes (op_start + beat + tensor.completion), booked
+    # arch:wgmma_launch_admission
+    s = new_seg()
+    wg = s.template(
+        "WGMMA", control=4,
+        timing=((64, {0: 42.0, 1: 1.0}),
+                (63, {0: 64.0, 1: 1.0}),
+                (44, {1: 1.0, 11: 7.0, 33: 6.0, 34: 27.0, 38: 24.0})),
+        svc=SVC4)
+    wgm_open = s.semantic(K_WGMMA, F_OPENER | F_COMMIT, (0, 0, 0))
+    wgm = s.semantic(K_WGMMA, F_COMMIT, (0, 0, 0))
+    for wi in range(4):
+        first = len(s.inst)
+        for k in range(8):
+            s.instance(wg, wgm_open if k == 0 else wgm)
+        s.warps.append((0, wi, wi, wi % 4, first, 8))
+    s.cta(0, 0, 0, 4, 0)
+    return s.build()
+
+
+def wgmma_mio_fair_2wg():
+    # wgmma_timing v2 T4: 2 warpgroups (8 warps) on one SM, both
+    # issuing 8 back-to-back HGMMA in one commit group, beat 64 /
+    # completion 42 / stall 4, per-SM MIO command queue depth 6:
+    # with both warpgroups arriving in phase the SM queue can only
+    # hold 6, so ops 5+ of the two warpgroups must alternate fairly
+    # (neither warpgroup starves behind the other's burst)
+    s = new_seg()
+    wg = s.template(
+        "WGMMA", control=4,
+        timing=((64, {0: 42.0, 1: 1.0}),
+                (63, {0: 64.0, 1: 1.0}),
+                (44, {1: 1.0, 33: 6.0, 34: 27.0, 38: 24.0})),
+        svc=SVC4)
+    wgm = s.semantic(K_WGMMA, F_OPENER, (0, 0, 0))
+    wgm_plain = s.semantic(K_WGMMA, 0, (0, 0, 0))
+    for wi in range(8):
+        first = len(s.inst)
+        for k in range(8):
+            s.instance(wg, wgm if k == 0 else wgm_plain)
+        s.warps.append((0, wi, wi, wi % 4, first, 8))
+    s.cta(0, 0, 0, 8, 0)
+    return s.build()
+
+
+def wgmma_meet_after_arrive():
+    # wgmma_timing v4 R3: 1 warpgroup, two iterations of ARRIVE + 4
+    # plain HGMMA.  The ops carry no GROUP_OPENER, so the only meeting
+    # points are op 1 (very first op) and op 5 (first op behind the
+    # second WARPGROUP.ARRIVE).  The fixture leaf uses queue depth 2
+    # (the fixture says otherwise): the first warp is still waiting
+    # for a queue entry at op 4 when warps 2-4 — never held at ops
+    # 2-4 — reach op 5, so they wait there on arch:wgmma_rendezvous
+    # until the first warp launches it.  beat 64 / completion 42 /
+    # stall 4, first release ss 27, minimum release interval 24
+    s = new_seg()
+    wg = s.template(
+        "WGMMA", control=4,
+        timing=((64, {0: 42.0, 1: 1.0}),
+                (63, {0: 64.0, 1: 1.0}),
+                (44, {1: 1.0, 33: 2.0, 34: 27.0, 38: 24.0})),
+        svc=SVC4)
+    arr = s.template("WGARRIVE", control=4, svc=SVC4)
+    wgm = s.semantic(K_WGMMA, 0, (0, 0, 0))
+    arrive = s.semantic(K_WG_ARRIVE, 0, (0, 0))
+    for wi in range(4):
+        first = len(s.inst)
+        for it in range(2):
+            s.instance(arr, arrive)
+            for k in range(4):
+                s.instance(wg, wgm)
+        s.warps.append((0, wi, wi, wi % 4, first, 10))
+    s.cta(0, 0, 0, 4, 0)
+    return s.build()
+
+
+
+def wgmma_meet_mio_freeze():
+    # regression for the full-GPU freeze of 8d63723b: one CTA of 2
+    # warpgroups (both first warps on SMSP 0), every warpgroup running
+    # 6 iterations of ARRIVE + 4 HGMMA + DEPBAR with queue depth 6.
+    # Warps 2-4 run ahead of the queued first warp and park at the
+    # DEPBAR / the next iteration's meeting op while the first warps
+    # spin in the shared SM MIO queue behind each other; before the
+    # fix the parked warps' repeated same-cycle re-marks (the meeting
+    # wait woke the first warp, the queue spin woke the front waiter's
+    # members) re-stepped the shared SMSPs forever and the cycle never
+    # ended.  The fixture only asserts completion: with the re-marks
+    # in place the engine never finishes
+    s = new_seg()
+    wg = s.template(
+        "WGMMA", control=4,
+        timing=((64, {0: 42.0, 1: 1.0}),
+                (63, {0: 64.0, 1: 1.0}),
+                (44, {1: 1.0, 33: 6.0, 34: 27.0, 38: 24.0})),
+        svc=SVC4)
+    arr = s.template("WGARRIVE", control=4, svc=SVC4)
+    dep = s.template("WGDEPBAR", control=4, svc=SVC4)
+    wgm_o = s.semantic(K_WGMMA, F_OPENER, (0, 0, 0))
+    wgm = s.semantic(K_WGMMA, 0, (0, 0, 0))
+    wgm_c = s.semantic(K_WGMMA, F_COMMIT, (0, 0, 0))
+    arrive = s.semantic(K_WG_ARRIVE, 0, (0, 0))
+    wait0 = s.semantic(K_WG_WAIT, 0, (0, 0))
+    for wi in range(8):
+        first = len(s.inst)
+        for it in range(6):
+            s.instance(arr, arrive)
+            for k in range(4):
+                s.instance(wg, wgm_o if k == 0 else wgm_c if k == 3 else wgm)
+            s.instance(dep, wait0)
+        s.warps.append((0, wi, wi, wi % 4, first, 36))
+    s.cta(0, 0, 0, 8, 0)
+    return s.build()
+
+
 FIXTURES = {
     "h1_collective": (h1, "h100"), "h2_wait_n1": (h2, "h100"),
     "h3_occupancy": (h3, "h100"), "h4_steal": (h4, "h100"),
     "h5_handoff": (h5, "h100"), "h6_ldgsts": (h6, "h100"),
-    "h7_proxy_fence": (h7, "h100"), "h8_fence_tma": (h8, "h100"),
+    "h7_proxy_fence": (h7, "h100"), "h7b_proxy_fence_asym": (h7b, "h100"),
+    "h7c_membar_fence": (h7c, "h100"), "h8_fence_tma": (h8, "h100"),
     "h9_backpressure": (h9, "h100"),
     "h10_handoff_guard": (h10, "h100"),
     "h11_steal_1read": (h11, "h100"), "h12_steal_3read": (h12, "h100"),
@@ -958,6 +1556,19 @@ FIXTURES = {
     "w2_ffma_twin": (w2f, "h100"),
     "w2_mufu_nohold": (w2o, "h100"),
     "w3_owner_mufu": (w3, "h100"),
+    "wgmma_mio_queue_8": (wgmma_mio_queue_8, "h100"),
+    "wgmma_mio_fair_2wg": (wgmma_mio_fair_2wg, "h100"),
+    "wgmma_perop_limit7": (wgmma_perop_limit7, "h100"),
+    "wgmma_meet_after_arrive": (wgmma_meet_after_arrive, "h100"),
+    "wgmma_meet_mio_freeze": (wgmma_meet_mio_freeze, "h100"),
+    "wgmma_steal_s1_fp_only": (wgmma_steal_s1_fp_only, "h100"),
+    "wgmma_steal_s2_release": (wgmma_steal_s2_release, "h100"),
+    "wgmma_dispatch_c5_s1_self": (wgmma_dispatch_c5_s1_self, "h100"),
+    "wgmma_dispatch_c5_s1_other": (wgmma_dispatch_c5_s1_other, "h100"),
+    "wgmma_dispatch_c5_alu_s2": (wgmma_dispatch_c5_alu_s2, "h100"),
+    "wgmma_dispatch_c5_alu_2w_s4": (wgmma_dispatch_c5_alu_2w_s4, "h100"),
+    "wgmma_dispatch_c5_uni": (wgmma_dispatch_c5_uni, "h100"),
+    "wgmma_dispatch_c5_depbar_not_hijacked": (wgmma_dispatch_c5_depbar_not_hijacked, "h100"),
     "b1_umma": (b1, "b300"), "b2_tmem": (b2, "b300"),
     "b2b_tmem_dealloc_first": (b2b, "b300"),
     "b3_clc": (b3, "b300"), "b4_stas": (b4, "b300"),
@@ -968,6 +1579,16 @@ FIXTURES = {
     "b12_operand_cg2": (b12, "b300"), "b13_operand_no_k": (b13, "b300"),
     "b14_beat_fraction_rate": (b14, "b300"),
     "b15_beat_fraction_nofield": (b15, "b300"),
+    "b16_tmem_pipe": (b16, "b300"),
+    "b17_tmem_rbar": (b17, "b300"),
+    "b18_tmem_fence": (b18, "b300"),
+    "b19_tcgen_l1": (b19, "b300"),
+    "b20_tcgen_bar": (b20, "b300"),
+    "b21_tcgen_share": (b21, "b300"),
+    "b22_tcgen_2cta": (b22, "b300"),
+    "b23_tcgen_opread": (b23, "b300"),
+    "b24_tcgen_pair_queue": (b24, "b300"),
+    "b25_tcgen_departing_kind": (b25, "b300"),
 }
 
 

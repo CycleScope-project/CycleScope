@@ -483,6 +483,23 @@ static std::vector<std::string> source_slots_(
   return rest;
 }
 
+// REGS destination-row flag bit1 (operand_ports v2): IMAD.WIDE or an
+// f32x2 class writes a register pair
+static std::uint32_t pair_dest_(const std::string &opcode) {
+  const std::size_t dot = opcode.find('.');
+  const std::string root = opcode.substr(0, dot);
+  if (root == "FFMA2" || root == "FADD2" || root == "FMUL2") return 2;
+  if (dot == std::string::npos) return 0;
+  std::size_t b = dot + 1;
+  while (b <= opcode.size()) {
+    std::size_t e = opcode.find('.', b);
+    if (e == std::string::npos) e = opcode.size();
+    if (opcode.compare(b, e - b, "WIDE") == 0) return 2;
+    b = e + 1;
+  }
+  return 0;
+}
+
 // opcodes whose register operands are always 64-bit pairs; the
 // f32x2 classes (FFMA2/FADD2/FMUL2) treat every operand as a pair
 // except a plain ".F32"-suffixed broadcast scalar (python parity)
@@ -542,6 +559,20 @@ SegmentBuilder::src_flags(const StaticRow &s) {
            : std::vector<std::string>{};
   const std::string root_ = s.opcode.substr(0, s.opcode.find('.'));
   const bool pairc = pair_class_(root_), fx2c = f32x2_class_(root_);
+  // IMAD.WIDE / IMAD.HI: the addend (third source slot) is a 64-bit
+  // pair named by its low register (python _wide_multiply)
+  bool wide = false;
+  if (root_ == "IMAD") {
+    std::size_t b = s.opcode.find('.');
+    while (b != std::string::npos) {
+      ++b;
+      std::size_t e = s.opcode.find('.', b);
+      const std::string part =
+          s.opcode.substr(b, e == std::string::npos ? e : e - b);
+      if (part == "WIDE" || part == "HI") wide = true;
+      b = e;
+    }
+  }
   std::vector<std::uint8_t> flags;
   for (std::size_t j = 0; j < srcs.size(); ++j) {
     const auto &tok = srcs[j];
@@ -553,7 +584,8 @@ SegmentBuilder::src_flags(const StaticRow &s) {
       f |= 1;
     if (tok.find(".64") != std::string::npos ||
         tok.find(".F32x2") != std::string::npos || pairc ||
-        (fx2c && tok.find(".F32") == std::string::npos))
+        (fx2c && tok.find(".F32") == std::string::npos) ||
+        (wide && j == 2))
       f |= 2;
     if ((s.reuse_mask >> j) & 1)
       f |= 4;
@@ -621,7 +653,7 @@ SegmentBuilder::template_index(const StaticRow &s,
       const auto id = register_id_(r);
       if (id != NONE32) k += std::to_string(id) + ",";
     }
-    k += "\x1f";
+    k += std::to_string(pair_dest_(s.opcode)) + "\x1f";
     k += (s.has_predicate ? "1" : "0") + std::string("\x1f") +
         s.memory_space;
     k += "\x1f" + std::to_string(s.read_barrier) + "," +
@@ -664,7 +696,7 @@ SegmentBuilder::template_index(const StaticRow &s,
   for (auto r : s.dst_regs) {
     const auto id = register_id_(r);
     if (id != NONE32) {
-      put4(regs, id);
+      put4(regs, id | (pair_dest_(s.opcode) << 24));
       ++ndst;
     }
   }
@@ -966,16 +998,17 @@ void SegmentBuilder::emit_warp(std::uint64_t wi) {
     flow.reader_role = cur_reader_role_;
     flow.reader_role_none = cur_reader_role_none_;
     if (j + 1 < dn) {
-      // branch_taken axis: next dynamic instance's static pc
-      // (read the STAT row directly: statics_[nsi] is filled lazily by
-      // emit_instance, so a static first seen as the *next* instance
-      // still has pc 0 here and every such BRA read as taken)
-      const auto nsi = rd32(t_.dyn + (db + j + 1) * F_DYN);
+      // branch_taken / branch_divergent axes: next dynamic instance's pc & active_mask
+      const auto *nd = t_.dyn + (db + j + 1) * F_DYN;
+      const auto nsi = rd32(nd);
       if (nsi >= statics_.size()) throw std::runtime_error("bad next si");
       axctx_.next_static_pc = rd64(t_.stat + nsi * F_STAT);
       axctx_.has_next_static_pc = true;
+      axctx_.next_active_mask = rd32(nd + 4);
+      axctx_.has_next_active_mask = true;
     } else {
       axctx_.has_next_static_pc = false;
+      axctx_.has_next_active_mask = false;
     }
     emit_instance(db + j, cl, ws);
   }
@@ -1298,7 +1331,7 @@ std::uint32_t SegmentBuilder::emit_semantics(const StaticRow &s,
   auto &se = tables_[tag4("SEMA")];
   put2(se, static_cast<std::uint16_t>(row.kind));
   put2(se, static_cast<std::uint16_t>(row.flags));
-  put8(se, 0);
+  put8(se, row.earliest_issue);
   for (auto v : slots) put8(se, v);
   sema_count_++;
   return index;

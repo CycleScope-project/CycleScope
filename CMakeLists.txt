@@ -140,6 +140,16 @@ target_link_libraries(instruction_fetch_test PRIVATE cyclescope_core)
 add_test(NAME instruction_fetch
   COMMAND $<TARGET_FILE:instruction_fetch_test>)
 
+add_executable(poll_folding_test cpp/tests/poll_folding_test.cpp)
+target_link_libraries(poll_folding_test PRIVATE cyclescope_capture cyclescope_convert)
+add_test(NAME poll_folding
+  COMMAND $<TARGET_FILE:poll_folding_test>)
+
+add_executable(static_code_test cpp/tests/static_code_test.cpp)
+target_link_libraries(static_code_test PRIVATE cyclescope_capture cyclescope_convert crypto)
+add_test(NAME static_code
+  COMMAND $<TARGET_FILE:static_code_test>)
+
 add_executable(str_util_test cpp/tests/str_util_test.cpp)
 target_include_directories(str_util_test PRIVATE cpp)
 add_test(NAME str_util
