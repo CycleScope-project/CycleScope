@@ -43,6 +43,13 @@ inline constexpr std::uint32_t RETURN_INTERVAL_CYCLES = 13;
 inline constexpr std::uint32_t RETURN_CHAIN = 14;
 inline constexpr std::uint32_t SM_SERVICE_INTERVAL_CYCLES = 15;
 inline constexpr std::uint32_t WARP_INFLIGHT_GROUP = 16;
+inline constexpr std::uint32_t STAGE_MICRO_OPS = 17;
+inline constexpr std::uint32_t PAIR_DESTINATION_STAGE_MICRO_OPS = 18;
+inline constexpr std::uint32_t STAGE_ADMIT_COUNT = 19;
+inline constexpr std::uint32_t STAGE_RESIDENCE_CYCLES = 20;
+inline constexpr std::uint32_t STAGE_SLOT_DIRECT_CYCLES = 21;
+inline constexpr std::uint32_t STAGE_SLOT_PARKED_CYCLES = 22;
+inline constexpr std::uint32_t STAGE_SLOT_RESOURCE = 23;
 }
 
 namespace parameter_fields::RESOURCE {
@@ -149,6 +156,14 @@ inline constexpr std::uint32_t HAS_CHAIN_TURN = 28;
 inline constexpr std::uint32_t SM_START_INTERVAL_CYCLES = 29;
 inline constexpr std::uint32_t SM_DEPTH_COUNT = 30;
 inline constexpr std::uint32_t RESULT_AFTER_RELEASE_CYCLES = 31;
+inline constexpr std::uint32_t PIPE_SERVICE_CYCLES = 32;
+inline constexpr std::uint32_t MIO_QUEUE_DEPTH = 33;
+inline constexpr std::uint32_t MIO_QUEUE_FIRST_RELEASE_SS_CYCLES = 34;
+inline constexpr std::uint32_t MIO_QUEUE_FIRST_RELEASE_RS_CYCLES = 35;
+inline constexpr std::uint32_t MIO_QUEUE_BEAT_DIVISOR = 36;
+inline constexpr std::uint32_t MIO_QUEUE_OVERHEAD_CYCLES = 37;
+inline constexpr std::uint32_t MIO_QUEUE_MIN_RELEASE_INTERVAL_CYCLES = 38;
+inline constexpr std::uint32_t READ_AFTER_RELEASE_CYCLES = 39;
 }
 
 namespace parameter_fields::INSTANCE_TIMING {
@@ -160,6 +175,7 @@ inline constexpr std::uint32_t CONTROL_ENVELOPE = 4;
 inline constexpr std::uint32_t EARLIEST_ISSUE = 5;
 inline constexpr std::uint32_t FALLTHROUGH_HOLD_CYCLES = 6;
 inline constexpr std::uint32_t RESOLVE_CYCLES = 7;
+inline constexpr std::uint32_t FALLTHROUGH_RESOLVE_CYCLES = 8;
 }
 
 namespace parameter_fields::SCHEDULER {
@@ -169,6 +185,11 @@ inline constexpr std::uint32_t ISSUE_SLOTS = 2;
 inline constexpr std::uint32_t TRY_NEXT_ON_BLOCK = 3;
 inline constexpr std::uint32_t YIELD_POLICY = 4;
 inline constexpr std::uint32_t UNIT_GRANT_POLICY = 5;
+inline constexpr std::uint32_t SELECTION_POLICY = 6;
+inline constexpr std::uint32_t NORMAL_ORDER = 7;
+inline constexpr std::uint32_t HOLDER_POLICY = 8;
+inline constexpr std::uint32_t YIELDED_ORDER = 9;
+inline constexpr std::uint32_t YIELD_POSITION_CYCLES = 10;
 }
 
 namespace parameter_fields::MEMORY_L2_PARTITION {
@@ -226,6 +247,7 @@ inline constexpr std::uint32_t ENVELOPE_CYCLES = 2;
 inline constexpr std::uint32_t DUAL_SM_ENVELOPE_CYCLES = 3;
 inline constexpr std::uint32_t EXIT_BRANCH_RESOLVE_CYCLES = 4;
 inline constexpr std::uint32_t EXIT_DRAIN_TAIL_CYCLES = 5;
+inline constexpr std::uint32_t ENTRY_FRAGMENT_WAIT_CYCLES = 6;
 }
 
 namespace parameter_fields::INSTRUCTION_FETCH {
@@ -242,6 +264,8 @@ inline constexpr std::uint32_t SHARING = 12;
 inline constexpr std::uint32_t FETCH_PARALLELISM = 13;
 inline constexpr std::uint32_t L0_WAYS = 14;
 inline constexpr std::uint32_t LAUNCH_FIRST_LINE_CYCLES = 15;
+inline constexpr std::uint32_t LAUNCH_STREAM_CYCLES_PER_LINE = 16;
+inline constexpr std::uint32_t GCC_CYCLES_PER_LINE = 17;
 }
 
 namespace parameter_fields::MEMORY_CONSTANT_CACHE {
@@ -268,6 +292,11 @@ inline constexpr std::uint32_t BLOCK_FETCH_CYCLES = 19;
 inline constexpr std::uint32_t UNIFORM_FIRST_TOUCH_FEW_WARPS_CYCLES = 20;
 inline constexpr std::uint32_t UNIFORM_FEW_WARPS_LIMIT = 21;
 inline constexpr std::uint32_t UNIFORM_FIRST_TOUCH_MIN_SMSPS = 22;
+inline constexpr std::uint32_t BANK0_BLOCK_FETCH_CYCLES = 23;
+inline constexpr std::uint32_t BANK0_PRELOAD_CODE_BYTES = 24;
+inline constexpr std::uint32_t LAUNCH_CODE_HOLD_CYCLES = 25;
+inline constexpr std::uint32_t LAUNCH_CODE_HOLD_FULL_BYTES = 26;
+inline constexpr std::uint32_t LAUNCH_CODE_HOLD_MIN_BYTES = 27;
 }
 
 namespace parameter_fields::MEMORY_CONSTANT_FILL {
@@ -300,6 +329,25 @@ inline constexpr std::uint32_t L2_EVICT_FIRST_RESIDENT_LINES = 9;
 
 namespace parameter_fields::BLACKWELL_TMEM {
 inline constexpr std::uint32_t COLUMNS_LIVE = 0;
+inline constexpr std::uint32_t EMPTY_FENCE_CYCLES = 1;
+inline constexpr std::uint32_t STTM_READ_BARRIER_LEAD_CYCLES = 2;
+inline constexpr std::uint32_t TCGEN05_L1_DEPTH = 3;
+inline constexpr std::uint32_t TCGEN05_L2_DEPTH = 4;
+inline constexpr std::uint32_t TCGEN05_L1_LATENCY_CYCLES = 5;
+inline constexpr std::uint32_t TCGEN05_L1_DRAIN_MMA_CYCLES = 6;
+inline constexpr std::uint32_t TCGEN05_L1_DRAIN_COPY_CYCLES = 7;
+inline constexpr std::uint32_t TCGEN05_L1_DRAIN_COMMIT_CYCLES = 8;
+inline constexpr std::uint32_t TCGEN05_MMA_L2_RELEASE_RATIO = 9;
+inline constexpr std::uint32_t TCGEN05_MMA_L2_RELEASE_CYCLES = 10;
+inline constexpr std::uint32_t TCGEN05_L1_LATENCY_COPY_CYCLES = 11;
+inline constexpr std::uint32_t TCGEN05_L1_DRAIN_MMA_PAIR_CYCLES = 12;
+inline constexpr std::uint32_t TCGEN05_L1_DRAIN_BLOCK_SCALED_PAIR_CYCLES = 13;
+inline constexpr std::uint32_t TCGEN05_L1_DRAIN_COMMIT_PAIR_CYCLES = 14;
+inline constexpr std::uint32_t TCGEN05_PAIR_QUEUE_DEPTH = 15;
+inline constexpr std::uint32_t TCGEN05_PAIR_STAGING_DEPTH = 16;
+inline constexpr std::uint32_t TCGEN05_PAIR_RELEASE_MMA_CYCLES = 17;
+inline constexpr std::uint32_t TCGEN05_PAIR_RELEASE_MMA_OPERAND_READ_RATIO = 18;
+inline constexpr std::uint32_t TCGEN05_PAIR_RELEASE_COPY_CYCLES = 19;
 }
 
 namespace parameter_fields::MEMORY_DRAM_PORT {
@@ -310,6 +358,8 @@ namespace parameter_fields::OPERAND_READ {
 inline constexpr std::uint32_t ENABLED = 0;
 inline constexpr std::uint32_t READS_PER_CYCLE = 1;
 inline constexpr std::uint32_t COLLECTOR = 2;
+inline constexpr std::uint32_t READ_LATENCY_CYCLES = 3;
+inline constexpr std::uint32_t QUEUE_ENTRIES = 4;
 }
 
 namespace parameter_fields::MEMORY_LOAD_PORT {

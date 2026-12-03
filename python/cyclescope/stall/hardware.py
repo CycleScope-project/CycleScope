@@ -41,6 +41,10 @@ SAMPLE_CLASSES = {
 }
 # classes the counters report and the samples never do
 COUNTER_ONLY_CLASSES = ("gmma",)
+# the class of the launch's first-line wait (HardwareStalls.head_unsampled)
+HEAD_CLASS = "no_instruction"
+# the class of an unsampled driver prologue before the first static pc
+HEAD_WAIT_CLASS = "wait"
 CLASSES = tuple(sorted(set(SAMPLE_CLASSES.values()))) + COUNTER_ONLY_CLASSES
 
 
@@ -119,13 +123,97 @@ class HardwareStalls:
         class over its pcs.  A class without a counter takes the pooled
         scale."""
         pooled = self.cycles_per_sample
+        head = self.head_unsampled()
+        head_wait = self.head_unsampled_wait()
         scales = {}
         for name, n in self.class_samples().items():
             if n <= 0:
                 continue
             counter = self.counters.get(name, 0.0)
+            if name == HEAD_CLASS:
+                counter -= head
+            elif name == HEAD_WAIT_CLASS:
+                counter -= head_wait
             scales[name] = counter / n if counter > 0 else pooled
         return scales
+
+    def head_unsampled(self) -> float:
+        """Cycles per warp of `no_instruction` the counter holds and the
+        samples do not place: the wait for the launch's first code line.
+
+        Every launch waits for its first line on its first pc (hundreds
+        of cycles per first-wave warp).  The counter always holds that
+        wait; in many launches (most b300 full-GPU ones) the sampler
+        has no `no_instruction` sample on the first pc, and scaling the
+        class by its own counter would spread the wait over the class's
+        other samples.  When the first listed pc has no `no_instruction`
+        sample, the class takes the pooled scale of the other counted
+        classes and the counter's surplus over it is this value, which
+        pc_cycles() books on the first pc.  0 when the first pc is
+        sampled, the class has no samples, or there is no surplus."""
+        samples = self.class_samples()
+        n = samples.get(HEAD_CLASS, 0.0)
+        counter = self.counters.get(HEAD_CLASS, 0.0)
+        if n <= 0 or counter <= 0 or not self.pcs:
+            return 0.0
+        first = min(self.pcs, key=lambda p: p.offset)
+        if first.samples.get(HEAD_CLASS, 0.0) > 0:
+            return 0.0
+        others = [c for c, k in samples.items()
+                  if c != HEAD_CLASS and k > 0
+                  and self.counters.get(c, 0.0) > 0]
+        total = sum(samples[c] for c in others)
+        if total <= 0:
+            return 0.0
+        base = sum(self.counters[c] for c in others) / total
+        return max(0.0, counter - base * n)
+
+    def head_unsampled_wait(self) -> float:
+        """Cycles per warp of `wait` the counter holds from an unsampled
+        driver entry fragment before the first listed pc.
+
+        Kernels carrying EIATTR_AT_ENTRY_FRAGMENTS execute driver-prepended
+        setup instructions prior to static PC 0x0; hardware attributes their
+        stalls to `wait` counters and first-pc `wait` samples while omitting
+        their PCs from ncu_source.csv.  When the first listed pc carries
+        `wait` samples, scale `wait` at the pooled rate of the remaining
+        counted classes (excluding `no_instruction`, `wait`, `misc`) and
+        place the surplus on the first pc rather than smearing it over loop
+        pcs."""
+        samples = self.class_samples()
+        n = samples.get(HEAD_WAIT_CLASS, 0.0)
+        counter = self.counters.get(HEAD_WAIT_CLASS, 0.0)
+        if n <= 0 or counter <= 0 or not self.pcs:
+            return 0.0
+        first = min(self.pcs, key=lambda p: p.offset)
+        if first.samples.get(HEAD_WAIT_CLASS, 0.0) <= 0:
+            return 0.0
+        others = [c for c, k in samples.items()
+                  if c not in (HEAD_CLASS, HEAD_WAIT_CLASS, "misc") and k > 0
+                  and self.counters.get(c, 0.0) > 0]
+        total = sum(samples[c] for c in others)
+        if total <= 0:
+            return 0.0
+        base = sum(self.counters[c] for c in others) / total
+        return max(0.0, counter - base * n)
+
+    def pc_cycles(self) -> dict[int, dict[str, float]]:
+        """offset -> class -> cycles per warp: each sampled pc's samples
+        by class_scales(), plus head_unsampled() / head_unsampled_wait()
+        on the first pc."""
+        scales = self.class_scales()
+        out = {p.offset: {c: n * scales[c] for c, n in p.samples.items()
+                          if n}
+               for p in self.pcs if p.samples}
+        head = self.head_unsampled()
+        if head > 0:
+            row = out.setdefault(min(p.offset for p in self.pcs), {})
+            row[HEAD_CLASS] = row.get(HEAD_CLASS, 0.0) + head
+        head_wait = self.head_unsampled_wait()
+        if head_wait > 0:
+            row = out.setdefault(min(p.offset for p in self.pcs), {})
+            row[HEAD_WAIT_CLASS] = row.get(HEAD_WAIT_CLASS, 0.0) + head_wait
+        return out
 
     def unsampled(self) -> dict[str, float]:
         """Counter classes without a single sample: cycles per warp the

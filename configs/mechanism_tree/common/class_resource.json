@@ -150,7 +150,7 @@
   "ULDC": "lsu_smsp",
   "ULEA": "uniform_smsp",
   "ULOP3": "uniform_smsp",
-  "UMOV": "uniform_smsp",
+  "UMOV": "issue_frontend_smsp",
   "UP2UR": "uniform_smsp",
   "UPLOP3": "uniform_smsp",
   "UPOPC": "uniform_smsp",

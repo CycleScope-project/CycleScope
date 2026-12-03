@@ -1,0 +1,41 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "tmem_basic_timing",
+ "version": 2,
+ "frozen_before_install": true,
+ "date": "2026-11-27",
+ "kind": "install (timing v2): refine Blackwell tcgen05 two-level command queue from tmem_2cta 20-cell B300 survey — (1) cta_group::2 bypasses the 1CTA L2=2 cap while keeping per-warp L1=4; (2) 1CTA L2=2 tracks the per-SM SMEM operand-read frontier (op_read / copy_dur) with measured constant MMA L2 release = 36.0 cycles (replacing experimental 0.5*beat)",
+ "mechanisms": [
+  "blackwell.tmem (schema 31: add measured tcgen05_mma_l2_release_cycles = 36.0, replace experimental tcgen05_mma_l2_release_ratio = 0.5)",
+  "cpp/arch/blackwell/{module.hpp,module.cpp,umma.cpp}"
+ ],
+ "devices": [
+  "b300"
+ ],
+ "evidence_source": "tools/microbench/tmem_2cta/protocol.json addendum 2 ($CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_2cta, 20/20 cells, 2 ncu passes) + tools/microbench/tmem_basic/protocol.json addendum 3 (57/57 cells)",
+ "rules": {
+  "T2v2_1cta_operand_read_l2": "For cta_group::1 (cg==1) commands (UTCHMMA/UTCQMMA/UTCOMMA, UTCCP, UTCBAR): per-warp L1 FIFO (depth 4, latency 12.0, drain 6.0/4.0/6.0) drains into the per-SM L2 queue (depth 2) backed by the per-SM SMEM operand-read frontier `sm_op_free`. For 1CTA non-follower MMA: `op_dur = (op_read > 0 ? op_read : beat)`, `op_start = max(now, sm_op_free)`, `sm_op_free = op_start + op_dur`, L2 slot release = `ceil(op_start + min(tcgen05_mma_l2_release_cycles, op_dur))` with `tcgen05_mma_l2_release_cycles = 36.0` (measured across N=64/128/256 and UTCHMMA/UTCQMMA; replaces experimental ratio 0.5). For 1CTA UTCCP: `op_start = max(now, sm_op_free)`, `sm_op_free = op_start + copy_dur`, L2 release = `ceil(sm_op_free)`. Tensor compute pipe (`tensor_mma_start` / `umma_done_`) and `tensor_operand_path_finish` remain unchanged.",
+  "T2v2_2cta_bypass_1cta_l2": "For cta_group::2 (cg==2) commands (UTCHMMA.2CTA/UTCQMMA.2CTA/UTCOMMA.2CTA via sema.field[1]==2, UTCBAR.2CTA via sema.field[1]==2, UTCCP.2CTA via cached template capture fact `cta_group==2`): pass through the exact same per-warp L1 FIFO (depth 4, latency 12.0, drain 6.0/4.0/6.0), and drain out of L1 into execution WITHOUT being blocked by or consuming slots in the 1CTA L2=2 cap (measured up to 17 commands in flight across all 14 2CTA cells; downstream 2CTA pair buffer depth > 16 remains unmeasured beyond 17 commands)."
+ },
+ "acceptance": {
+  "judge": "tools/microbench/tmem_2cta/judge_v2.py (for 20 tmem_2cta cells) + tools/microbench/tmem_basic/judge_v1.py (for 57 tmem_basic cells + 661-cell scoreboard)",
+  "K1_2CTA_per_pc": "2cta.mma.n128.c1: mio_throttle == 0.0. All 13 2CTA burst/mix cells (2cta.mma.n128.c{4,6,8,12,16}, 2cta.mma.n256.c{8,16}, 2cta.qmma.n{128,256}.c8, 2cta.cp.c{8,16}, 2cta.bar.c8, 2cta.mix): ops #1..#4 per warp have mio_throttle <= 0.5 cyc/exec; every command PC from #5 onward has mio_throttle within max(5.0 cyc, 30%) of hardware, and total cell mio_throttle within max(6.0 cyc, 25%) of hardware.",
+  "K2_1CTA_beat_and_qmma_per_pc": "All 6 GC cells (1cta.mma.n{64,128,256}.c8, 1cta.qmma.n{128,256}.c8, 1cta.bar.c4): ops #1..#4 have mio_throttle <= 0.5 cyc/exec; every command PC from #5 onward within max(4.5 cyc, 22%) of hardware (including #7 ~29 across all N and #8/#9 ~47/63/95), and total cell mio_throttle within max(5.0 cyc, 15%) of hardware.",
+  "K3_tmem_basic_and_scoreboard": "tmem_basic judge_v1: J1=PASS (22/22), J3=PASS (13/13 — umma.bar.n8 #8 now passes!), J4=PASS (9/9: 8/8 HMMA byte-identical + 661/661 existing B300 scoreboard mean <= 0.2187 and 0 regressions > 0.05).",
+  "K4_gates_and_isolation": "Formal build + all 7 gates = 0 (including new b22_tcgen_2cta and b23_tcgen_opread CTest fixtures). Zero Hopper tree/code changes. B300 full-GPU 500/500 ok with 0 deadlocks; report all 10 layers vs rsq5 and tmem_basic-v1."
+ },
+ "not_allowed": "No case/shape fitting; no full-GPU tuning; no Hopper tree/code edits; no python/cyclescope/stall/ edits.",
+ "addenda": [
+  {
+   "date": "2026-11-27",
+   "when": "verdict on formal build build-c4d6a804 (commit c4d6a804, clone s4-bw-formal-c4d6a804; 7/7 gates = 0: CTest 18/18 incl. b22/b23, pytest 538/538, tree validate --strict 0; 20/20 tmem_2cta replay + 57/57 tmem_basic replay in $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_basic-v2, 5 MiB on /data)",
+   "verdict": "judge_v2: 20/20 PASS (K1=PASS 14/14, K2=PASS 6/6, rc=0; K2 totals within 0.13-2.12 cycles of hardware across N=64/128/256 and UTCHMMA/UTCQMMA). judge_v1: 69/70 PASS (J1=PASS 22/22, J3=PASS 13/13 — umma.bar.n8 now PASSES at total 285.72 vs hw 287.15 and #8 22.95 vs 25.76 — J4=PASS 9/9; only remaining miss is J2 st.fence.empty PC 05d0 branch-target refetch 5.09 with FENCE stall=0.00). Retained for B300 full-GPU 500 regression."
+  },
+  {
+   "date": "2026-11-27",
+   "when": "B300 full-GPU 500 regression on build-c4d6a804 (replay $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_basic-full-v2/bw-fg, compare $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_basic-compare-v2/bw vs compare/rsq5/bw and tmem_basic-compare/bw; Hopper untouched)",
+   "full_gpu_b300": "500/500 ok, 0 deadlocks, 0 failures. All 13 error layers improved beyond both rsq5 and v1: attribution_error 0.2458->0.2311->0.2263 (loop 0.1412->0.1290->0.1244, outside 0.1046->0.1021->0.1019), class_error 0.2086->0.1975->0.1911, site_residency_error 0.2454->0.2400->0.2393, site_class_error 0.3611->0.3455->0.3430, kind_residency_error 0.3365->0.3279->0.3247, kind_class_error 0.4303->0.4135->0.4103, block_residency_error 0.4093->0.4057->0.4009 (P90 0.6325->0.6458->0.6304), block_class_error 0.5313->0.5155->0.5080 (P90 0.7467->0.7515->0.7296), pc_residency_error 0.6215->0.6066->0.5995, pc_class_error 0.6969->0.6806->0.6733; MAPE 9.38%->9.07%->9.06% (closer 319 / farther 133 vs rsq5). All v1 counterexamples eliminated: loop mio_throttle abs 0.00752->0.00890->0.00516, loop tensor site abs 0.00614->0.00796->0.00387 (signed -0.00038), UTCHMMA.2CTA mio abs 0.01508->0.00024, UTCQMMA.2CTA 0.01552->0.00027, UTCOMMA.2CTA 0.00635->0.00014, UTCBAR.2CTA 0.00150->0.00037, UTCCP.T 0.00389->0.00198, UTCHMMA (1CTA) 0.00249->0.00191 (signed +0.00036), UTCBAR (1CTA) 0.00103->0.00067 (signed +0.00009).",
+   "remaining_limits": "2CTA downstream pair-buffer depth beyond 17 commands in flight (e.g. BLF-NVFP4-C09 with 18 commands/iter showing residual UTCBAR.2CTA mio_throttle) remains unmeasured; 1CTA UTCQMMA residual (+0.00233) is mainly TMA-arrival timing interaction (Stage 5)."
+  }
+ ]
+}

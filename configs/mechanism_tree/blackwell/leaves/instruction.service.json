@@ -3063,10 +3063,10 @@
    "completion_latency_cycles": {
     "model": {
      "kind": "constant",
-     "value": 9.0
+     "value": 22.0
     },
     "sources": [
-     "service_latency.b300.r3q"
+     "membar_fence_drain.b300.v1"
     ]
    },
    "issue_group_resource": {
@@ -3081,11 +3081,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 4.997767857142858
+     "value": 0.0
     },
     "sources": [
-     "mechtree.w7.svc.fence.fence_view_async",
-     "service_latency.b300.r3q.experimental"
+     "membar_fence_drain.b300.v1"
     ]
    },
    "max_inflight": {
@@ -3109,19 +3108,19 @@
    "resource": {
     "model": {
      "kind": "constant",
-     "value": "fence_view_async_sm"
+     "value": "issue_frontend_smsp"
     },
     "sources": [
-     "mechtree.w7.svc.fence.fence_view_async"
+     "structural.class_resource"
     ]
    },
    "result_latency_cycles": {
     "model": {
      "kind": "constant",
-     "value": 9.0
+     "value": 22.0
     },
     "sources": [
-     "service_latency.b300.r3q"
+     "membar_fence_drain.b300.v1"
     ]
    }
   }
@@ -5086,6 +5085,15 @@
      "mechtree.w3.instruction.service.IMAD.result_latency",
      "service_latency.b300.r3q"
     ]
+   },
+   "pair_destination_stage_micro_ops": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v2"
+    ]
    }
   }
  },
@@ -5113,11 +5121,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 4.028320312500001
+     "value": 1.9974888392857146
     },
     "sources": [
-     "mechtree.w5.scope.interval",
-     "service_latency.b300.r3s.experimental"
+     "read_stage_queue.b300.v2"
     ]
    },
    "max_inflight": {
@@ -5155,6 +5162,15 @@
     "sources": [
      "mechtree.w4.imad_hi",
      "service_latency.b300.r3s"
+    ]
+   },
+   "stage_micro_ops": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v2"
     ]
    }
   }
@@ -6091,10 +6107,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 1.9043478260869566
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -6166,10 +6182,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 1.9043478260869566
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -6241,10 +6257,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 2.4434782608695653
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -6316,10 +6332,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 4.443478260869565
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -6391,10 +6407,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 8.357142857142858
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -6466,10 +6482,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 16.0
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -6541,10 +6557,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 32.0
+        "value": 0
        },
        "sources": [
-        "mechtree.w8.tmem2.ld_thru"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -6618,10 +6634,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 8.147826086956522
+          "value": 0
          },
          "sources": [
-          "mechtree.w5.tmem_ii"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -6693,10 +6709,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 16.14782608695652
+          "value": 0
          },
          "sources": [
-          "mechtree.w5.tmem_ii"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -6768,10 +6784,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 32.0
+          "value": 0
          },
          "sources": [
-          "mechtree.w5.tmem_ii"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -6843,10 +6859,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 64.0
+          "value": 0
          },
          "sources": [
-          "mechtree.w5.tmem_ii"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -6918,10 +6934,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 128.0
+          "value": 0
          },
          "sources": [
-          "mechtree.w8.tmem2.ld_thru"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -7010,10 +7026,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 1.2217391304347827
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -7085,10 +7101,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 1.2217391304347827
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -7160,10 +7176,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 2.2217391304347824
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -7235,10 +7251,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 4.3
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -7310,10 +7326,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 8.17857142857143
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -7385,10 +7401,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 16.0
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -7460,10 +7476,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 32.25
+          "value": 0
          },
          "sources": [
-          "tmem.b300.r2.x64"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -7555,8 +7571,7 @@
         "value": 0
        },
        "sources": [
-        "placeholder.p0",
-        "tmem.b300.r1.unrealised"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -10115,10 +10130,10 @@
    "completion_latency_cycles": {
     "model": {
      "kind": "constant",
-     "value": 9.0
+     "value": 8.0
     },
     "sources": [
-     "service_latency.b300.r3q"
+     "membar_fence_drain.b300.v1"
     ]
    },
    "issue_group_resource": {
@@ -10170,10 +10185,10 @@
    "result_latency_cycles": {
     "model": {
      "kind": "constant",
-     "value": 9.0
+     "value": 8.0
     },
     "sources": [
-     "service_latency.b300.r3q"
+     "membar_fence_drain.b300.v1"
     ]
    }
   }
@@ -10649,6 +10664,51 @@
     "sources": [
      "service_latency.b300.mufu_rcp"
     ]
+   },
+   "stage_admit_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_residence_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_direct_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_parked_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_resource": {
+    "model": {
+     "kind": "constant",
+     "value": "fma_smsp"
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
    }
   }
  },
@@ -10715,6 +10775,51 @@
     },
     "sources": [
      "mechtree.w3.instruction.sfu.ex2.plan.result_latency"
+    ]
+   },
+   "stage_admit_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "read_stage_queue.b300.v3"
+    ]
+   },
+   "stage_residence_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6
+    },
+    "sources": [
+     "read_stage_queue.b300.v3"
+    ]
+   },
+   "stage_slot_direct_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3"
+    ]
+   },
+   "stage_slot_parked_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3"
+    ]
+   },
+   "stage_slot_resource": {
+    "model": {
+     "kind": "constant",
+     "value": "fma_smsp"
+    },
+    "sources": [
+     "read_stage_queue.b300.v3"
     ]
    }
   }
@@ -10783,6 +10888,51 @@
     "sources": [
      "dispatch_contention.b300.mufu"
     ]
+   },
+   "stage_admit_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_residence_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_direct_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_parked_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_resource": {
+    "model": {
+     "kind": "constant",
+     "value": "fma_smsp"
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
    }
   }
  },
@@ -10850,6 +11000,51 @@
     "sources": [
      "dispatch_contention.b300.mufu"
     ]
+   },
+   "stage_admit_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_residence_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_direct_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_parked_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_resource": {
+    "model": {
+     "kind": "constant",
+     "value": "fma_smsp"
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
    }
   }
  },
@@ -10916,6 +11111,51 @@
     },
     "sources": [
      "dispatch_contention.b300.mufu"
+    ]
+   },
+   "stage_admit_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_residence_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_direct_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_parked_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
+    ]
+   },
+   "stage_slot_resource": {
+    "model": {
+     "kind": "constant",
+     "value": "fma_smsp"
+    },
+    "sources": [
+     "read_stage_queue.b300.v3.mufu_class"
     ]
    }
   }
@@ -13351,10 +13591,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 0.9341397849462363
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -13426,10 +13666,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 0.9999999999999998
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -13501,10 +13741,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 1.9999999999999996
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -13576,10 +13816,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 3.999999999999999
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -13651,10 +13891,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 8.0
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -13726,10 +13966,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 16.0
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -13801,10 +14041,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 32.0
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -13878,10 +14118,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 8.0
+          "value": 0
          },
          "sources": [
-          "mechtree.w5.tmem_ii"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -13953,10 +14193,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 16.0
+          "value": 0
          },
          "sources": [
-          "mechtree.w5.tmem_ii"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14028,10 +14268,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 32.0
+          "value": 0
          },
          "sources": [
-          "mechtree.w5.tmem_ii"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14103,10 +14343,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 66.85714285714286
+          "value": 0
          },
          "sources": [
-          "mechtree.w5.tmem_ii"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14178,10 +14418,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 130.8571428571429
+          "value": 0
          },
          "sources": [
-          "mechtree.w5.tmem_ii"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14270,10 +14510,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 1.0
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14345,10 +14585,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 1.0
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14420,10 +14660,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 2.0000000000000004
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14495,10 +14735,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 4.000000000000001
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14570,10 +14810,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 8.0
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14645,10 +14885,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 16.0
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14720,10 +14960,10 @@
         "issue_interval_cycles": {
          "model": {
           "kind": "constant",
-          "value": 32.0
+          "value": 0
          },
          "sources": [
-          "mechtree.tmem.16x32bx2"
+          "tmem_basic.b300.v1"
          ]
         },
         "max_inflight": {
@@ -14812,10 +15052,10 @@
       "issue_interval_cycles": {
        "model": {
         "kind": "constant",
-        "value": 64.0
+        "value": 0
        },
        "sources": [
-        "mechtree.w5.tmem_ii"
+        "tmem_basic.b300.v1"
        ]
       },
       "max_inflight": {
@@ -15955,10 +16195,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 0
+     "value": 2.0
     },
     "sources": [
-     "placeholder.p0"
+     "exec_units.b300.v4"
     ]
    },
    "max_inflight": {
@@ -16102,7 +16342,7 @@
      "value": 0
     },
     "sources": [
-     "placeholder.p0"
+     "exec_units.b300.v4"
     ]
    },
    "max_inflight": {
@@ -16126,7 +16366,7 @@
    "resource": {
     "model": {
      "kind": "constant",
-     "value": "uniform_smsp"
+     "value": "issue_frontend_smsp"
     },
     "sources": [
      "structural.class_resource"

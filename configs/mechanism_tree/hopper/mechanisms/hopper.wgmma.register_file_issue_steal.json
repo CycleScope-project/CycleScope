@@ -1,5 +1,5 @@
 {
- "doc": "wgmma register-file issue steal (protocol-v5 C3+C7+R, wgmma_overlap h100-r7; r5 C3/C4 base): while a warpgroup has a wgmma op in flight, its warps issue at half rate (floor cycles=2) with one exclusive read port; an instruction carrying any .reuse source flag pays the reuse_flag_floor 4 instead of 2; while the in-flight op's A operand comes from registers (source_mode rs), every other issue of that warpgroup pays an extra +1 (rs_extra_half_cycles, alternating +0/+1). co-resident dependent penalty +0.5 unchanged (coresident_dependent_half_cycles). uniform-register operands are free (r6).",
+ "doc": "wgmma register-file issue steal (wgmma_dispatch_v2 + protocol-v5 C3+C7+R): SM-wide across all warpgroups while any wgmma op is in flight [active_from, complete), applying to fma_smsp, fmaheavy_smsp, and alu_smsp (uniform_smsp / xu_smsp unaffected). Under collector 5 read_stage_queue: read-stage occupancy is max(m, cycles * ii) + rs_extra without writing w.control_floor and with .reuse served normally (s=1 books operand_collector -> dispatch_stall; s>=2 freezes stall behind wait). reuse_flag_floor_cycles kept at 2 for legacy collector paths; rs_extra_half_cycles=1 adds alternating +1 on rs ops; coresident_dependent_half_cycles=+0.5 unchanged.",
  "program": {
   "event": "collective_launch",
   "operation_classes": [
@@ -29,7 +29,8 @@
       "value": 2
      },
      "sources": [
-      "wgmma_overlap.h100.r7"
+      "wgmma_overlap.h100.r7",
+      "wgmma_dispatch_v2.h100.v1"
      ]
     },
     "enabled": {
@@ -62,19 +63,19 @@
     "pending_commit_groups_limit": {
      "model": {
       "kind": "constant",
-      "value": 6
+      "value": 7
      },
      "sources": [
-      "wgmma_overlap.h100.v6"
+      "wgmma_basic.h100.v1"
      ]
     },
     "reuse_flag_floor_cycles": {
      "model": {
       "kind": "constant",
-      "value": 4
+      "value": 2
      },
      "sources": [
-      "wgmma_overlap.h100.r7"
+      "wgmma_dispatch_v2.h100.v1"
      ]
     },
     "rs_extra_half_cycles": {
@@ -84,6 +85,60 @@
      },
      "sources": [
       "wgmma_overlap.h100.r7"
+     ]
+    },
+    "mio_queue_depth": {
+     "model": {
+      "kind": "constant",
+      "value": 6
+     },
+     "sources": [
+      "wgmma_basic.h100.v2"
+     ]
+    },
+    "mio_queue_first_release_ss_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 27.0
+     },
+     "sources": [
+      "wgmma_timing.h100.v4"
+     ]
+    },
+    "mio_queue_first_release_rs_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 17.0
+     },
+     "sources": [
+      "wgmma_timing.h100.v4"
+     ]
+    },
+    "mio_queue_beat_divisor": {
+     "model": {
+      "kind": "constant",
+      "value": 0
+     },
+     "sources": [
+      "wgmma_timing.h100.v4"
+     ]
+    },
+    "mio_queue_overhead_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 0
+     },
+     "sources": [
+      "wgmma_timing.h100.v4"
+     ]
+    },
+    "mio_queue_min_release_interval_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 24.0
+     },
+     "sources": [
+      "wgmma_timing.h100.v4"
      ]
     }
    },

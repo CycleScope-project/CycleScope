@@ -185,6 +185,7 @@ struct LaunchInfo {
   std::uint16_t pad;
   std::uint32_t flags, native_ctas_launched;
   char device[16];
+  std::uint32_t function_code_bytes;
 };
 struct SegmentDirectoryRow {
   std::uint32_t segment, cluster_id;

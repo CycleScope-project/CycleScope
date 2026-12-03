@@ -316,6 +316,9 @@ def test_class_mapping():
         "control:membar:MEMBAR.SC.CTA": "wait",
         "control:membar:MEMBAR.SC.VC": "membar",
         "control:fence:FENCE.VIEW.ASYNC.S": "long_scoreboard",
+        "barrier:FENCE.VIEW.ASYNC.S": "long_scoreboard",
+        "barrier:FENCE.VIEW.ASYNC.T": "short_scoreboard",
+        "barrier:STG:read": "long_scoreboard",
         "control:fence:FENCE.G.XYZ": "membar",
         "unit:fence_view_async_sm": "long_scoreboard",
         "unit:membar_cta_smsp": "membar",
@@ -415,6 +418,7 @@ def _no_shift_mapping(tmp_path):
     from cyclescope.stall.class_mapping import DEFAULT_PATH
     document = json.loads(Path(DEFAULT_PATH).read_text())
     document.pop("issue_pc_shift", None)
+    document.pop("reason_pc_shift", None)
     path = tmp_path / "mapping_no_shift.json"
     path.write_text(json.dumps(document))
     return path
@@ -647,6 +651,78 @@ def test_hardware_scale_per_class(tmp_path):
     assert total["selected"] == pytest.approx(10)
 
 
+def test_hardware_head_unsampled():
+    """A launch whose first pc has no no_instruction sample: the class
+    takes the pooled scale of the other counted classes and the
+    counter's surplus goes to the first pc; with a sample on the first
+    pc the class keeps its own counter."""
+    from cyclescope.stall.hardware import HardwarePc, HardwareStalls
+
+    def stalls(first):
+        return HardwareStalls(
+            kernel="k", cycles=1000.0, instructions=100.0,
+            counters={"selected": 10.0, "wait": 30.0,
+                      "no_instruction": 600.0},
+            pcs=[HardwarePc(0, "LDC R1, c[0x0][0x28]", 4, dict(first)),
+                 HardwarePc(16, "BRA 0x40", 4,
+                            {"selected": 10, "no_instruction": 20}),
+                 HardwarePc(32, "NOP", 4, {"wait": 30})])
+
+    hw = stalls({"selected": 10})
+    # other classes: 40 cycles / 50 samples = 0.8; 600 - 0.8 * 20 = 584
+    assert hw.head_unsampled() == pytest.approx(584.0)
+    assert hw.class_scales()["no_instruction"] == pytest.approx(0.8)
+    assert hw.class_scales()["wait"] == pytest.approx(1.0)
+    cycles = hw.pc_cycles()
+    assert cycles[0]["no_instruction"] == pytest.approx(584.0)
+    assert cycles[16]["no_instruction"] == pytest.approx(16.0)
+    assert sum(row.get("no_instruction", 0.0)
+               for row in cycles.values()) == pytest.approx(600.0)
+    seen = stalls({"selected": 10, "no_instruction": 40})
+    assert seen.head_unsampled() == 0.0
+    assert seen.class_scales()["no_instruction"] == pytest.approx(10.0)
+    assert seen.pc_cycles()[0]["no_instruction"] == pytest.approx(400.0)
+    # no surplus over the pooled scale: nothing moves
+    low = stalls({"selected": 10})
+    low.counters["no_instruction"] = 12.0
+    assert low.head_unsampled() == 0.0
+    assert low.class_scales()["no_instruction"] == pytest.approx(0.6)
+
+
+def test_hardware_head_unsampled_wait():
+    """An entry-fragment kernel with `wait` samples on the first pc
+    splits the counter's surplus over the pooled scale (excluding
+    no_instruction, wait, and misc) onto the first pc while keeping
+    total wait cycles conserved."""
+    from cyclescope.stall.hardware import HardwarePc, HardwareStalls
+
+    def stalls(first):
+        return HardwareStalls(
+            kernel="k", cycles=1000.0, instructions=100.0,
+            counters={"selected": 40.0, "wait": 430.0,
+                      "no_instruction": 200.0, "misc": 768.0},
+            pcs=[HardwarePc(0, "LDC R1, c[0x0][0x37c]", 4, dict(first)),
+                 HardwarePc(16, "BRA 0x40", 4,
+                            {"selected": 40, "no_instruction": 10}),
+                 HardwarePc(32, "NOP", 4, {"wait": 20, "misc": 1})])
+
+    # first pc has wait=10; pooled excluding no_inst/wait/misc = 40/40 = 1.0
+    # total wait samples = 30 -> 430 - 1.0 * 30 = 400.0 placed at pc=0
+    hw = stalls({"wait": 10})
+    assert hw.head_unsampled_wait() == pytest.approx(400.0)
+    assert hw.class_scales()["wait"] == pytest.approx(1.0)
+    cycles = hw.pc_cycles()
+    assert cycles[0]["wait"] == pytest.approx(410.0)
+    assert cycles[32]["wait"] == pytest.approx(20.0)
+    assert sum(row.get("wait", 0.0)
+               for row in cycles.values()) == pytest.approx(430.0)
+
+    # without wait samples on the first pc, nothing moves
+    plain = stalls({"no_instruction": 10})
+    assert plain.head_unsampled_wait() == 0.0
+    assert plain.class_scales()["wait"] == pytest.approx(430.0 / 20.0)
+
+
 def _case_tree(tmp_path, name="fam_case_00"):
     write_reference(tmp_path / "ref" / name)
     write_capture(tmp_path / "cap" / name)
@@ -687,6 +763,38 @@ def test_issue_pc_shift(tmp_path):
         "instructions": -1, "evidence": "calibrated", "source": "test"})
     with pytest.raises(ValueError,
                        match="unsupported:stall_issue_pc_shift"):
+        load_mapping(path)
+
+
+def test_reason_pc_shift(tmp_path):
+    """A reason with a reason_pc_shift entry is booked that many
+    instructions behind the ledger's pc (inside the function)."""
+    _case_tree(tmp_path)
+    document = json.loads(_no_shift_mapping(tmp_path).read_text())
+    base = _run(tmp_path, "out_base")
+    document["reason_pc_shift"] = [{"reason": "^store_buffer",
+                                    "instructions": 1,
+                                    "evidence": "calibrated",
+                                    "source": "test"}]
+    path = tmp_path / "mapping_reason_shift.json"
+    path.write_text(json.dumps(document))
+    mapping = load_mapping(path)
+    assert mapping.pc_shift("store_buffer") == 1
+    assert mapping.pc_shift("reg:FADD") == 0
+    assert mapping.pc_shift("issued") == 0
+    shifted = _run(tmp_path, "out_shift", mapping_path=path)
+
+    def sim(result, offset):
+        return {row["offset"]: row["sim"] for row in result["pcs"]}[offset]
+    # store_buffer: 80 warp cycles / 4 warps = 20 per warp, from the STG
+    # at 0x40 to the EXIT at 0x50; the class table does not move
+    assert sim(base, 0x40) - sim(shifted, 0x40) == pytest.approx(20.0)
+    assert sim(shifted, 0x50) - sim(base, 0x50) == pytest.approx(20.0)
+    assert shifted["metrics"]["attribution_error"] == pytest.approx(
+        base["metrics"]["attribution_error"])
+    document["reason_pc_shift"][0].pop("evidence")
+    path.write_text(json.dumps(document))
+    with pytest.raises(ValueError, match="missing_fact:stall_rule_evidence"):
         load_mapping(path)
 
 
@@ -738,3 +846,69 @@ def test_instruction_kind():
     assert instruction_kind("BAR.SYNC.DEFER_BLOCKING 0x0") == "BAR.SYNC"
     assert instruction_kind("FFMA R1, R2, R3, R4") == "FFMA"
     assert instruction_kind("") == "?"
+def write_ledger_gmma(path):
+    """write_ledger plus a warpgroup-rendezvous wait (class gmma, a
+    class the per-pc samples never report) on the FADD pc."""
+    write_ledger(path)
+    with path.open("a") as fh:
+        fh.write(f"residency\t{BASE + 0x20:x}\tHGMMA\t"
+                 "arch:wgmma_rendezvous\t40\t4\n")
+
+
+def test_compare_counter_only_gmma(tmp_path):
+    """gmma (COUNTER_ONLY_CLASSES) on the simulation side is kept out
+    of the per-pc / per-class comparisons (the hardware samples never
+    report it) and surfaced in engine.counter_only_per_warp +
+    metrics.counter_only_gmma_diff."""
+    write_reference(tmp_path / "ref" / "fam_case_00")
+    write_capture(tmp_path / "cap" / "fam_case_00")
+    write_ledger_gmma(tmp_path / "sim" / "fam_case_00" / "out-cpp"
+                      / "stall.tsv")
+    statuses = run_compare(["fam_case_00"], tmp_path / "sim",
+                           tmp_path / "ref", tmp_path / "cap",
+                           tmp_path / "out",
+                           _no_shift_mapping(tmp_path))
+    assert statuses == {"ok": 1}
+    result = json.loads(
+        (tmp_path / "out" / "cases" / "fam_case_00.json").read_text())
+    # 40 cycles over 4 warps = 10 per warp, stripped from the tables
+    assert result["engine"]["counter_only_per_warp"] == {"gmma": 10.0}
+    # hardware fixture carries no gmma counter: |10 - 0| / 100
+    assert result["metrics"]["counter_only_gmma_diff"] == \
+        pytest.approx(0.1)
+    # still visible in the reason telemetry
+    got = {(r["reason"], r["class"]): r["cycles"]
+           for r in result["reasons"]}
+    assert got[("arch:wgmma_rendezvous", "gmma")] == 10.0
+    # the comparisons are those of the input without the gmma rows
+    assert result["table"]["loop"] == {
+        "long_scoreboard": [60.0, 40.0], "selected": [7.0, 30.0],
+        "wait": [20.0, 10.0]}
+    assert "gmma" not in result["table"]["loop"]
+    assert "gmma" not in result["table"]["outside"]
+    m = result["metrics"]
+    assert m["attribution_error"] == pytest.approx(75 / 110)
+    assert m["pc_class_error"] == pytest.approx(87 / 110)
+    assert m["pc_residency_error"] == pytest.approx(63 / 110)
+    assert m["residency_ratio"] == pytest.approx(105 / 110)
+
+
+def test_compare_counter_only_zero(tmp_path):
+    """Without any counter-only rows the comparison is unchanged and
+    the new fields are empty / zero."""
+    write_reference(tmp_path / "ref" / "fam_case_00")
+    write_capture(tmp_path / "cap" / "fam_case_00")
+    write_ledger(tmp_path / "sim" / "fam_case_00" / "out-cpp" / "stall.tsv")
+    statuses = run_compare(["fam_case_00"], tmp_path / "sim",
+                           tmp_path / "ref", tmp_path / "cap",
+                           tmp_path / "out",
+                           _no_shift_mapping(tmp_path))
+    assert statuses == {"ok": 1}
+    result = json.loads(
+        (tmp_path / "out" / "cases" / "fam_case_00.json").read_text())
+    assert result["engine"]["counter_only_per_warp"] == {}
+    assert result["metrics"]["counter_only_gmma_diff"] == 0.0
+    assert result["table"]["loop"] == {
+        "long_scoreboard": [60.0, 40.0], "selected": [7.0, 30.0],
+        "wait": [20.0, 10.0]}
+    assert result["metrics"]["attribution_error"] == pytest.approx(75 / 110)

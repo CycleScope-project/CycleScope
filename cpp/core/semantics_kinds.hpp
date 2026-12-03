@@ -72,6 +72,9 @@ constexpr std::uint16_t kSemaFlagCompleteTx = 0x100;
 // mbarrier_wait: earliest_issue holds the absolute code address of the
 // first waiter of the folded poll sequence (placement v4 rule P')
 constexpr std::uint16_t kSemaFlagWaitOrigin = 0x200;
+// NANOSLEEP.SYNCS executed with active_mask != 0xFFFFFFFF: diverged
+// lanes sleep at the reconverging WARPSYNC instead of sleep_pc + 16
+constexpr std::uint16_t kSemaFlagDiverged = 0x400;
 
 constexpr std::uint32_t kSemaNoObject = 0xFFFFFFFFu;
 

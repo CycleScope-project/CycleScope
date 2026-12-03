@@ -1,6 +1,15 @@
 {
  "kernel.lifecycle.root": {
   "fields": {
+   "entry_fragment_wait_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 400.0
+    },
+    "sources": [
+     "wait_attribution.b300.v1"
+    ]
+   },
    "exit_branch_resolve_cycles": {
     "model": {
      "kind": "constant",

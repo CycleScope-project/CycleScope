@@ -1,0 +1,58 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "tmem_basic_timing",
+ "version": 1,
+ "frozen_before_install": true,
+ "date": "2026-11-26",
+ "kind": "install (timing): Blackwell per-SMSP shared TMEM datapath pipe for LDTM/STTM with write/read-barrier completion and LDTM.x128=64.0, FENCE.VIEW.ASYNC.T write-barrier wait placement, and two-level bounded tcgen05 command queue (L1=4/warp, L2=2/SM) for UTCHMMA/UTCQMMA/UTCOMMA/UTCCP/UTCBAR; HMMA unchanged",
+ "mechanisms": [
+  "instruction.service (Blackwell LDTM/STTM issue_interval_cycles -> 0 on issue_frontend_smsp)",
+  "blackwell.tmem.load / blackwell.tmem.store (pipe_service_cycles per shape/repeat including newly measured LDTM.x128 = 64.0)",
+  "blackwell.tmem (schema 31: empty_fence_cycles, sttm_read_barrier_lead_cycles, tcgen05 L1/L2 queue parameters)",
+  "cpp/arch/blackwell/{module,tmem,umma}.cpp + cpp/arch/architecture_module.hpp + cpp/core/simulator.cpp (on_instance_barriers hook)"
+ ],
+ "devices": [
+  "b300"
+ ],
+ "evidence_source": "tools/microbench/tmem_basic/protocol.json addendum 3 ($CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_basic, 57/57 cells, 2 ncu passes)",
+ "rules": {
+  "T1_tmem_pipe_and_barriers": {
+   "issue_frontend": "Blackwell LDTM and STTM instruction.service issue_interval_cycles = 0 (source tmem_basic.b300.v1); they do not occupy issue_frontend_smsp beyond 1 issue cycle.",
+   "shared_smsp_pipe": "Each SMSP owns one serial TMEM datapath frontier `tmem_pipe_free_[smsp]`. On LDTM (kSemaTmemLoad) or STTM (kSemaTmemStore) issue at cycle `now`: `pipe_start = max(now, tmem_pipe_free_[smsp])`; `tmem_pipe_free_[smsp] = pipe_start + pipe_service_cycles(shape, repeat)` (measured intervals carried over from instruction.service plus newly measured LDTM.x128 = 64.0, source tmem_basic.b300.v1); `done = pipe_start + cycles(shape, repeat)` (existing blackwell.tmem.load / blackwell.tmem.store cycles). Update `sttm_until_[warp] = max(sttm_until_[warp], done)`.",
+   "barriers": "Via ArchitectureModule::on_instance_barriers (no-op for Hopper/Null): (a) LDTM returns `write_ready = done`, raising destination reg_ready and scoreboard_write to `done` (waiters stall with barrier:LDTM -> short_scoreboard); (b) STTM returns `read_ready = max(pipe_start + 1, done - sttm_read_barrier_lead_cycles)` with `sttm_read_barrier_lead_cycles = 3.0` (measured on st.x32.rbar), raising scoreboard_read so source overwriters stall with barrier:STTM:read -> short_scoreboard; (c) FENCE.VIEW.ASYNC.T (kSemaTmemWaitStore): when `t.scoreboard_write < NO_BARRIER`, does NOT block in instance_ready() and instead returns `write_ready = max(now + empty_fence_cycles, sttm_until_[warp])` with `empty_fence_cycles = 11.0` (measured on st.fence.empty), so barrier waiters stall with barrier:FENCE.VIEW.ASYNC.T -> short_scoreboard; when `t.scoreboard_write >= NO_BARRIER`, falls back to blocking in instance_ready() with arch:tmem_wait_store -> short_scoreboard."
+  },
+  "T2_tcgen05_command_queue": {
+   "structure": "Blackwell schema-31 parameters (default 0 = disabled for old trees/Hopper): per-warp L1 FIFO `tcgen05_l1_depth = 4`, per-SM L2 occupancy cap `tcgen05_l2_depth = 2`, `tcgen05_l1_latency_cycles = 12.0`, `tcgen05_l1_drain_mma_cycles = 6.0`, `tcgen05_l1_drain_copy_cycles = 4.0`, `tcgen05_l1_drain_commit_cycles = 6.0` (all measured, tmem_basic.b300.v1), `tcgen05_mma_l2_release_ratio = 0.5` (experimental, tmem_basic.b300.v1.experimental: measured 32/64 at beat=64).",
+   "admission": "Applies to kSemaUmmaIssue (UTCHMMA/UTCQMMA/UTCOMMA), kSemaTmemCopy (UTCCP), and kSemaUmmaCommit (UTCBAR). In instance_ready(): first drain all eligible L1->L2 entries on w.sm up to s.now(). If warp w has `l1.size() >= l1_depth`, block with `WaitBucket::kResource`, `stall_detail_ = \"tcgen05_queue\"` (-> mio_throttle), and `w.retry_at` = earliest cycle when w's L1 head can depart to L2.",
+   "drain_and_execution": "At issue, enqueue command in w's L1 and schedule an event-driven Event::kArch drain (kTcgenDrain) at the next eligible L1->L2 cycle. When draining at cycle t (earliest-ready across warps on SM while `l2_active < l2_depth`, including UTCBAR which is blocked behind a full L2 in FIFO order but consumes 0 L2 slots once transferred): advance warp's `l1_next_dep = t + drain_cycles(kind)`. For non-follower UMMA: reserve `start = tensor_mma_start(sm, t, beat, op_read)`, push `done = start + beat + comp_lat` to `umma_done_[w]`, occupy L2 until `start + beat * release_ratio`. For pair_follower UMMA: push `t` to `umma_done_[w]` (0 L2 slots). For UTCCP: reserve `done = max(t, tensor_operand_path_finish(sm, t, copy_cycles))`, push `done` to `umma_done_[w]` and `sttm_until_[w]`, occupy L2 until `done`. For UTCBAR: execute commit arrive at t using `umma_done_[w]`. Wake parked warps on SM and reschedule kTcgenDrain if any L1 on SM remains non-empty."
+  },
+  "T3_HMMA": "No change (survey confirmed HMMA 8.0 / 20.0 / matrix_smsp matches hardware across w1/w4/w8/w16/w32 and mufu.mix)."
+ },
+ "acceptance": {
+  "judge": "tools/microbench/tmem_basic/judge_v1.py (evaluates every cell individually on per-PC class cycles; never averages away cell failures)",
+  "J1_LDTM_per_pc": "All 8 single-warp ld.lat.* cells: reader PC short_scoreboard within max(2.5 cyc, 10%) of hardware (pass a/b mean). ld.wait_ld.x32, ld.burst.{x16.n8,x32.n4}, ld.pair.{x32,x64,x128}_x16: adjacent NOP/LDTM PCs have not_selected <= 0.5 cyc/iter; ld.pair.* reader PC short_scoreboard within max(3.0 cyc, 10%) of hardware. Multi-warp ld.x32.{w4,w8,w16} and ld.x128.{w4,w8}: LDTM PC not_selected <= 2.0 cyc/iter and reader PC short_scoreboard within max(5.0 cyc, 15%) of hardware.",
+  "J2_STTM_FENCE_per_pc": "All 14 G2 cells: FENCE.VIEW.ASYNC.T PC gmma == 0.0 and total stall on FENCE.VIEW.ASYNC.T PC <= 2.0 cyc/iter. st.fence.{x1,x4,x16,x32,x64,x128,empty}, st.x32.indep_alu, st.burst.{x16.n8,x32.n4}, stld.mix.x32: waiter PC (BAR.SYNC) short_scoreboard within max(2.5 cyc, 12%) of hardware. st.x32.rbar: VIADD R4 PC short_scoreboard within max(2.5 cyc, 12%) of hardware.",
+  "J3_TCGEN05_QUEUE_per_pc": "cp.n1 and umma.n1: mio_throttle == 0.0. All 11 burst/mix/2-warp cells (cp.n{4,8,16}, cp.big.n8, umma.n{4,8,16}, umma.bar.n8, umma.cp.mix, cp.p2.diff_smsp, umma.p2.diff_smsp): ops #1..#4 per warp have mio_throttle <= 0.5 cyc/exec; every command PC from #5 onward (UTCCP/UTCHMMA/UTCBAR) has mio_throttle within max(4.5 cyc, 22%) of hardware, and total loop mio_throttle per producer within max(4.5 cyc, 15%) of hardware.",
+  "J4_HMMA_and_existing_scoreboard": "All 8 HMMA cells have 0 cycle change. Existing B300 661-cell small-kernel scoreboard (manifest-rsq4.b300.tsv): mean pc_class_error <= baseline + 0.001 (0.2187) and 0 cells regress by > 0.05.",
+  "J5_gates_and_isolation": "Formal build + all 7 gates pass (0 errors). Zero Hopper tree/code changes; Hopper tests pass. Full-GPU B300 500/500 ok with 0 deadlocks; all 10 error layers reported honestly against rsq5 baseline and noise floor (no hard full-GPU threshold)."
+ },
+ "not_allowed": "No case/shape fitting; no full-GPU error tuning; no Hopper tree/code edits; no python/cyclescope/stall/ edits.",
+ "addenda": [
+  {
+   "date": "2026-11-26",
+   "when": "verdict on formal build build-22081684 (commit 22081684, clone s4-bw-formal-22081684; 7/7 gates = 0: CTest 18/18, pytest 538/538, tree validate --strict 0; 57/57 tmem_basic replay + 661/661 existing B300 small-kernel replay in $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_basic-v1)",
+   "verdict": "68/70 checks PASS (J1=PASS 22/22, J2=FAIL 25/26, J3=FAIL 12/13, J4=PASS 9/9). Criteria unchanged; both remaining FAILs recorded honestly below. Overall tmem_basic 57-cell mean class_err: 0.602 -> 0.296 (-0.306; G1 0.495->0.146, G2 0.511->0.187, G3 1.172->0.771, G4 0.127->0.127). Existing B300 661-cell small-kernel scoreboard (manifest-rsq4.b300.tsv): mean pc_class_error 0.217685 -> 0.217685 (delta +0.000000 on all 661 cells, 0 regressions > 0.05). All 8 HMMA cells byte-identical.",
+   "two_fails": [
+    "J2 st.fence.empty FENCE gmma/total: gmma=0.00 (PASS), worst total=5.09 > 2.00 at PC 05d0. Attribution: in st.fence.empty (no STTM), 05d0 FENCE.VIEW.ASYNC.T is the loop target of the taken back-edge 0620 BRA.U, so the 5.09 cycles are 100% control:branch (2.95) + control:branch_refetch (2.00) from the branch target (hardware itself has 10.11 cycles of no_instruction+branch_resolving on 05d0; FENCE stall itself is 0.00, and waiter 0610 BAR.SYNC short_scoreboard PASSES at 5.00 vs hw 5.73).",
+    "J3 umma.bar.n8 ops 1-4/#5+/total mio_throttle: total mio_throttle 281.72 vs hw 287.15 (-1.9%, PASS), early<=0.5 violations=0 (PASS), 15 of 16 command PCs PASS within 0.5-2.7 cyc (including all steady-state pairs 5.0/5.8 on UTCHMMA and 57.0/56.2 on UTCBAR); only the single transition PC #8 (0be0 UTCBAR) is 18.95 vs hw 25.76 (diff -6.81 vs tol 5.67, miss by 1.14 cyc) because UTCBAR's L1 drain spacing is slightly shorter than 6.0 cyc (pc #6 sim 4.92 vs hw 2.18). Retained as a known 1-PC transition residual; no threshold changed."
+   ],
+   "retention_decision": "Retained for Stage 4B B300 full-GPU 500 regression: all 7 gates pass, J1 (22/22) and J4 (9/9, 661/661 zero-regression scoreboard + 8/8 byte-identical HMMA) pass completely, and the two misses out of 70 checks are a branch-target PC artifact on st.fence.empty (0.00 FENCE stall) and a 1.14-cycle transition miss on 1 of 16 PCs in umma.bar.n8 (total within 1.9%)."
+  },
+  {
+   "date": "2026-11-26",
+   "when": "B300 full-GPU 500 regression on build-22081684 (replay $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_basic-full/bw-fg, compare $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_basic-compare/bw vs compare/rsq5/bw; Hopper untouched)",
+   "full_gpu_b300": "500/500 ok, 0 deadlocks, 0 failures. All 10 error layers improved: attribution_error 0.2458->0.2311 (-0.0147; loop 0.1412->0.1290, outside 0.1046->0.1021), class_error 0.2086->0.1975 (-0.0111), site_residency_error 0.2454->0.2400 (-0.0054), site_class_error 0.3611->0.3455 (-0.0156), kind_residency_error 0.3365->0.3279 (-0.0086), kind_class_error 0.4303->0.4135 (-0.0167), block_residency_error 0.4093->0.4057 (-0.0036), block_class_error 0.5313->0.5155 (-0.0158), pc_residency_error 0.6215->0.6066 (-0.0149), pc_class_error 0.6969->0.6806 (-0.0163); MAPE 9.38%->9.07% (P90 18.0%->17.7%, closer 317 / farther 135). Target gaps: loop short_scoreboard abs 0.02168->0.01272 (-0.00896), loop not_selected abs 0.01161->0.00623 (-0.00538), FENCE.VIEW gmma 0.00074->0.00000, FENCE.VIEW not_selected 0.00081->0.00006, LDTM not_selected 0.00247->0.00008, LDTM short_scoreboard 0.00264->0.00092, STTM not_selected 0.00031->0.00003, UTCHMMA mio_throttle abs 0.00116->0.00073, UTCBAR mio_throttle abs 0.00092->0.00049, HMMA rows unchanged.",
+   "counterexamples_and_open_items": "loop mio_throttle abs rose 0.00752->0.00890 (signed -0.00736->+0.00244) and loop tensor site abs rose 0.00614->0.00796 (signed -0.00358->+0.00623). Root cause inspection of top overshoot cases shows all top 12 (>+0.055 residency) are cta_group::2 (2CTA) BLF kernels (UTCHMMA.2CTA / UTCQMMA.2CTA: hw 0.0000 vs sim ~0.065), because tmem_basic v1 surveyed cta_group::1 only and T2 applied the cta_group::1 L1/L2 queue directly to cta_group::2. Retained as an open follow-up item for a dedicated cta_group::2 microbenchmark; no full-GPU tuning or ad-hoc 2CTA override applied."
+  }
+ ]
+}

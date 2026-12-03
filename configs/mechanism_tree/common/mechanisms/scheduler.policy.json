@@ -18,6 +18,15 @@
       "structural.scheduler.policy_switch"
      ]
     },
+    "holder_policy": {
+     "model": {
+      "kind": "constant",
+      "value": 1
+     },
+     "sources": [
+      "warp_sched.v2"
+     ]
+    },
     "issue_slots": {
      "model": {
       "kind": "constant",
@@ -28,6 +37,24 @@
       "mechtree.w9.sched.issue_slots"
      ]
     },
+    "normal_order": {
+     "model": {
+      "kind": "constant",
+      "value": 0
+     },
+     "sources": [
+      "warp_sched.v2"
+     ]
+    },
+    "selection_policy": {
+     "model": {
+      "kind": "constant",
+      "value": 1
+     },
+     "sources": [
+      "sched_basic.v1"
+     ]
+    },
     "try_next_on_block": {
      "model": {
       "kind": "constant",
@@ -35,6 +62,24 @@
      },
      "sources": [
       "structural.scheduler.policy_switch"
+     ]
+    },
+    "yield_position_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 0
+     },
+     "sources": [
+      "warp_sched.v2"
+     ]
+    },
+    "yielded_order": {
+     "model": {
+      "kind": "constant",
+      "value": 0
+     },
+     "sources": [
+      "warp_sched.v2"
      ]
     }
    },
@@ -45,10 +90,25 @@
   "cursor_commit": {
    "kind": "constant"
   },
+  "holder_policy": {
+   "kind": "constant"
+  },
   "issue_slots": {
    "kind": "constant"
   },
+  "normal_order": {
+   "kind": "constant"
+  },
+  "selection_policy": {
+   "kind": "constant"
+  },
   "try_next_on_block": {
+   "kind": "constant"
+  },
+  "yield_position_cycles": {
+   "kind": "constant"
+  },
+  "yielded_order": {
    "kind": "constant"
   }
  }

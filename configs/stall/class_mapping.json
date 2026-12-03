@@ -6,6 +6,14 @@
   "evidence": "calibrated",
   "source": "placement v1 rule S (55 taken back-edges per device: selected 1.04 / 1.03 on the fall-through pc of a taken branch, 0.00 on its target: the sample of an issue cycle carries the pc the warp holds next)"
  },
+ "reason_pc_shift": [
+  {
+   "reason": "^exit_(drain|branch)",
+   "instructions": 1,
+   "evidence": "calibrated",
+   "source": "stage 6 full-GPU reading (site_profile.py exit on full-s4merge): every drain sample of both devices sits on the pc behind an EXIT (0.0098 / 0.0018 of the residency behind EXIT, 0 on EXIT itself), with the branch_resolving of the exit next to it; kernel_boundary v1 measured the amounts"
+  }
+ ],
  "excluded": [
   "^dispatch$"
  ],
@@ -80,6 +88,36 @@
    "source": "stall_class_mapping.h100.v2 (17 usable rows, barrier 0.76 of the overlap; the hypothesis was gmma, a class the per-pc samples never report)"
   },
   {
+   "reason": "^arch:tmem_wait_store$",
+   "class": "short_scoreboard",
+   "evidence": "calibrated",
+   "source": "tmem_basic_accounting v1 (all 14 G2 STTM/FENCE.VIEW.ASYNC.T cells on B300: hardware reports short_scoreboard and 0 gmma)"
+  },
+  {
+   "reason": "^arch:tcgen05_queue$",
+   "class": "mio_throttle",
+   "evidence": "calibrated",
+   "source": "tmem_basic_accounting v1 (all 11 G3 UTCHMMA/UTCBAR/UTCCP burst/mix/2-warp cells on B300: hardware reports mio_throttle at issue)"
+  },
+  {
+   "reason": "^arch:wgmma_rendezvous$",
+   "class": "gmma",
+   "evidence": "calibrated",
+   "source": "wgmma_basic.v1 (w.skew.ss / w.skew.qgmma: hardware counter gmma = 525.0 vs sim arch:wgmma_rendezvous = 523.1)"
+  },
+  {
+   "reason": "^arch:wgmma_launch_admission$",
+   "class": "misc",
+   "evidence": "calibrated",
+   "source": "wgmma_basic.v1 (w.ss.perop.g8 / g12: commit-group hold is sampled as misc + mio_throttle, gmma = 3.0)"
+  },
+  {
+   "reason": "^arch:wgmma_mio_queue$",
+   "class": "mio_throttle",
+   "evidence": "calibrated",
+   "source": "wgmma_basic.v1 / v2 (per-SM 6-entry WGMMA MIO command queue wait is mio_throttle on HGMMA / QGMMA)"
+  },
+  {
    "reason": "^arch",
    "class": "gmma",
    "evidence": "hypothesis"
@@ -89,6 +127,13 @@
    "class": "imc_miss",
    "evidence": "calibrated",
    "source": "kernel_start.h100.v2 (24 probe rows twice: the wait on a held uniform constant load is imc_miss)"
+  },
+  {
+   "reason": "^store_buffer",
+   "operation": "^UTMASTG(\\.|$)",
+   "class": "mio_throttle",
+   "evidence": "hypothesis",
+   "source": "stage 5 full-GPU reading (full-s4merge, H100 cuBLAS nvjet kernels): the UTMASTG pcs carry mio_throttle and no lg_throttle on hardware where the replay books store_buffer; no small-kernel reading yet"
   },
   {
    "reason": "^(store_issue_interval|store_buffer)",
@@ -173,7 +218,8 @@
   {
    "reason": "^(operand_collector|sm_issue_block)",
    "class": "dispatch_stall",
-   "evidence": "hypothesis"
+   "evidence": "calibrated",
+   "source": "wgmma_dispatch_v2.h100.v1 (self.ss.fadd_nr, self.ss.fadd_ru, self.rs.fadd_nr, other.w2.ss.fadd_nr, self.ss.ldgsts: collector-5 SMSP read-stage stall during active SM WGMMA books operand_collector -> dispatch_stall on s=1 ready instructions)"
   },
   {
    "reason": "^yield$",
@@ -240,6 +286,18 @@
    "source": "warp_issue v1 (family c, both devices: the wait at the reader of a barrier-writing LDC / LDCU is short_scoreboard, 0.97+ of the samples at the reader)"
   },
   {
+   "reason": "^barrier:(LDTM|STTM|FENCE\\.VIEW\\.ASYNC\\.T)(?=[.:]|$)",
+   "class": "short_scoreboard",
+   "evidence": "calibrated",
+   "source": "tmem_basic_accounting v1 (G1/G2 B300 cells: LDTM write-barrier, STTM read-barrier, and FENCE.VIEW.ASYNC.T write-barrier waits are short_scoreboard)"
+  },
+  {
+   "reason": "^barrier:FENCE\\.VIEW\\.ASYNC\\.S(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "placement v1 rule M (s.fence_bar, both devices: FENCE.VIEW.ASYNC.S proxy-fence waits sample long_scoreboard on the following barrier; lsbs2 audit: 243/500 H100 and 409/500 B300 cases)"
+  },
+  {
    "reason": "^barrier:(LDS|LDSM|ATOMS|LDTM|ULDC|S2R|CS2R|S2UR|R2UR|SHFL|MUFU|UTC\\w*)(?=[.:]|$)",
    "class": "short_scoreboard",
    "evidence": "hypothesis"
@@ -255,6 +313,12 @@
    "class": "long_scoreboard",
    "evidence": "calibrated",
    "source": "stall_class_mapping.h100.v2 (6 usable rows, long_scoreboard 0.94 of the overlap); same wait, named by its barrier since issue_rules v1"
+  },
+  {
+   "reason": "^barrier:STG(?=[.:]|$)",
+   "class": "long_scoreboard",
+   "evidence": "calibrated",
+   "source": "rbar_loaded v1 (H100 rb.stg.1sm_w1 / 1sm_w8 / all_w4: VIADD waiting on STG rd=0 samples 80-86% long_scoreboard under SM/L2 store load, STG lg_throttle = 0)"
   },
   {
    "reason": "^barrier:(LDG|LDL|LD|LDGSTS|ATOM\\w*|RED\\w*|TLD\\w*|TEX\\w*|SYNCS|UTMA\\w*|UBLK\\w*)(?=[.:]|$)",

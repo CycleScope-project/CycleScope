@@ -2583,10 +2583,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 1.045
+     "value": 1.0
     },
     "sources": [
-     "service_latency.h100.r3r"
+     "read_stage_queue.h100.fma_interval"
     ]
    },
    "max_inflight": {
@@ -2848,10 +2848,10 @@
    "completion_latency_cycles": {
     "model": {
      "kind": "constant",
-     "value": 9.0
+     "value": 22.0
     },
     "sources": [
-     "service_latency.h100.r3r"
+     "membar_fence_drain.h100.v1"
     ]
    },
    "issue_group_resource": {
@@ -2866,10 +2866,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 5.858
+     "value": 0.0
     },
     "sources": [
-     "service_latency.h100.r3r.experimental"
+     "membar_fence_drain.h100.v1"
     ]
    },
    "max_inflight": {
@@ -2893,19 +2893,19 @@
    "resource": {
     "model": {
      "kind": "constant",
-     "value": "fence_view_async_sm"
+     "value": "issue_frontend_smsp"
     },
     "sources": [
-     "service_latency.h100.r3r.experimental"
+     "structural.class_resource"
     ]
    },
    "result_latency_cycles": {
     "model": {
      "kind": "constant",
-     "value": 9.0
+     "value": 22.0
     },
     "sources": [
-     "service_latency.h100.r3r"
+     "membar_fence_drain.h100.v1"
     ]
    }
   }
@@ -2933,10 +2933,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 1.045
+     "value": 1.0
     },
     "sources": [
-     "service_latency.h100.r3r"
+     "read_stage_queue.h100.fma_interval"
     ]
    },
    "max_inflight": {
@@ -3146,10 +3146,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 1.045
+     "value": 1.0
     },
     "sources": [
-     "service_latency.h100.r3r"
+     "read_stage_queue.h100.fma_interval"
     ]
    },
    "max_inflight": {
@@ -4412,6 +4412,15 @@
     "sources": [
      "service_latency.h100.r3r"
     ]
+   },
+   "pair_destination_stage_micro_ops": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.h100.v2"
+    ]
    }
   }
  },
@@ -4438,10 +4447,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 4.005
+     "value": 2.006
     },
     "sources": [
-     "service_latency.h100.r3s.experimental"
+     "read_stage_queue.h100.v2"
     ]
    },
    "max_inflight": {
@@ -4478,6 +4487,15 @@
     },
     "sources": [
      "service_latency.h100.r3s"
+    ]
+   },
+   "stage_micro_ops": {
+    "model": {
+     "kind": "constant",
+     "value": 2
+    },
+    "sources": [
+     "read_stage_queue.h100.v2"
     ]
    }
   },
@@ -9670,11 +9688,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 4
+     "value": 2.0
     },
     "sources": [
-     "hopper.27986ff46d2a5b7ddfb8bf38",
-     "hopper.4f18c6b8b27af0e127f2abc7"
+     "exec_units.h100.v4"
     ]
    },
    "max_inflight": {
@@ -9810,10 +9827,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 1
+     "value": 0
     },
     "sources": [
-     "hopper.2665e8c8639666d83aa40383"
+     "exec_units.h100.v4"
     ]
    },
    "max_inflight": {
@@ -9837,7 +9854,7 @@
    "resource": {
     "model": {
      "kind": "constant",
-     "value": "uniform_smsp"
+     "value": "issue_frontend_smsp"
     },
     "sources": [
      "structural.class_resource"
@@ -10157,10 +10174,10 @@
    "issue_interval_cycles": {
     "model": {
      "kind": "constant",
-     "value": 4
+     "value": 2.0
     },
     "sources": [
-     "hopper.87877078b56641435ed2e6cb"
+     "exec_units.h100.v4"
     ]
    },
    "max_inflight": {

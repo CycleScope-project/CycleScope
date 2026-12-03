@@ -39,6 +39,8 @@ class AxisContext:
     rules: object = None             # arch rules module
     next_static_pc: object = None    # static pc of this warp's next
                                      # dynamic instance (branch_taken)
+    next_active_mask: object = None  # active_mask of this warp's next
+                                     # dynamic instance (branch_divergent)
 
 
 # ---------------------------------------------------------------- helpers
@@ -386,6 +388,25 @@ def _f_branch_taken(s, d, c):
     if s.pc is None or npc is None:
         return 0
     return 0 if npc == s.pc + 16 else 1
+
+
+def _f_branch_divergent(s, d, c):
+    """1 when this warp's next dynamic instance executes under a strict
+    non-empty subset of the current instance's active_mask."""
+    nam = getattr(c, "next_active_mask", None)
+    if d is None or nam is None:
+        return 0
+    am = d.active_mask
+    return 1 if (nam != 0 and nam != am and (nam & ~am) == 0) else 0
+
+
+def _f_control_register_target(s, d, c):
+    """1 when static operands carry a general-purpose R<n> register."""
+    for tok in _tokens(s):
+        for sub in tok.split():
+            if _source_class(sub) == "gpr":
+                return 1
+    return 0
 
 
 def _f_branch_direction(s, d, c):
@@ -1046,12 +1067,14 @@ AXIS_FUNCTIONS = {
     "backward_loop_class": _f_backward_loop_class,
     "bank_conflict_degree": _f_bank_conflict_degree,
     "branch_direction": _f_branch_direction,
+    "branch_divergent": _f_branch_divergent,
     "branch_taken": _f_branch_taken,
     "cache_line_count": _f_cache_line_count,
     "cache_policy": _f_cache_policy,
     "constant_source_count": _f_constant_source_count,
     "control_participating_warps": _f_control_participating_warps,
     "control_path_count": _f_control_path_count,
+    "control_register_target": _f_control_register_target,
     "copies_per_group": _f_copies_per_group,
     "cta_group": _f_cta_group,
     "datatype": _f_datatype,

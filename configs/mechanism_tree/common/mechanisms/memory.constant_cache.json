@@ -77,6 +77,21 @@
   },
   "uniform_first_touch_min_smsps": {
    "kind": "constant"
+  },
+  "bank0_block_fetch_cycles": {
+   "kind": "constant"
+  },
+  "bank0_preload_code_bytes": {
+   "kind": "constant"
+  },
+  "launch_code_hold_cycles": {
+   "kind": "constant"
+  },
+  "launch_code_hold_full_bytes": {
+   "kind": "constant"
+  },
+  "launch_code_hold_min_bytes": {
+   "kind": "constant"
   }
  }
 }

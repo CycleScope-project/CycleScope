@@ -11,7 +11,7 @@ AXES = ["ready_warps_smsp", "ready_warps_sm", "expected_tx_bytes",
         "actual_participant_warps", "actual_participant_ctas",
         "expected_arrivals", "completed_tx_bytes", "same_parity",
         "launch_warps_per_cta", "input_dtype", "transfer_bytes",
-        "source_mode", "tensor_k", "cut_rows"]
+        "source_mode", "tensor_k", "cut_rows", "cta_group"]
 AXID = {n: i for i, n in enumerate(AXES)}
 
 
@@ -153,10 +153,16 @@ class Seg:
 
     def operand_read(self, enabled: float = 1.0,
                      reads_per_cycle: float = 2.0,
-                     collector: float = 2.0) -> None:
+                     collector: float = 2.0,
+                     read_latency: float | None = None,
+                     queue_entries: float | None = None) -> None:
         """schema-33 initialization USES row (OperandRead target)."""
-        node = self.leaf_node(33, {0: enabled, 1: reads_per_cycle,
-                                   2: collector})
+        fields = {0: enabled, 1: reads_per_cycle, 2: collector}
+        if read_latency is not None:
+            fields[3] = read_latency
+        if queue_entries is not None:
+            fields[4] = queue_entries
+        node = self.leaf_node(33, fields)
         self.uses.append((node, 0, b"\0" * 3, 0, 33, 0x7, 0, 0))
 
     def semantic(self, kind: int, flags: int = 0,
@@ -284,6 +290,7 @@ def fills(t: int, n: int) -> list[tuple[int, None]]:
 MBAR_INIT, MBAR_ARRIVE, MBAR_EXPECT_TX, MBAR_WAIT, MBAR_INVAL = 1, 2, 3, 4, 5
 CTA_ARRIVE, CTA_WAIT = 6, 7
 CL_ARRIVE, CL_WAIT = 8, 9
+WG_ARRIVE = 19
 NANOSLEEP = 37
 DEPENDENTS_LAUNCH = 40
 TK_VIS_GLOBAL, TK_NANOSLEEP, TK_CTA_REL, TK_CL_REL, TK_TRYWAIT = \
@@ -291,6 +298,7 @@ TK_VIS_GLOBAL, TK_NANOSLEEP, TK_CTA_REL, TK_CL_REL, TK_TRYWAIT = \
 TK_ASYNC_ARRIVE = 18
 AFTER_READY = 0x1
 SYNCS = 0x40          # NANOSLEEP.SYNCS (SEMA_FLAG_SYNCS)
+DIVERGED = 0x400      # NANOSLEEP.SYNCS with active_mask != 0xFFFFFFFF
 ALSO_ARRIVES = 0x2
 
 

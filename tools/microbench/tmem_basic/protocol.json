@@ -1,0 +1,143 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "tmem_basic",
+ "version": 1,
+ "frozen_before_gpu": true,
+ "date": "2026-11-26",
+ "kind": "survey: measure B300 LDTM/STTM write-barrier and read-barrier latencies, independent TMEM unit/queue behavior and LDTM.x128 issue interval, FENCE.VIEW.ASYNC.T stall placement and class, UTCHMMA/UTCBAR/UTCCP.T mio_throttle command queue depth/sharing, and HMMA single/multi-warp scaling and stall classes; nothing is installed by this protocol",
+ "mechanisms": [
+  "instruction.service (LDTM, STTM, FENCE.VIEW.ASYNC.T, UTCHMMA, UTCBAR, UTCCP, HMMA)",
+  "blackwell.tmem.load / blackwell.tmem.store / blackwell.tmem.copy / blackwell.umma",
+  "configs/stall/class_mapping.json (arch:tmem_wait_store / FENCE.VIEW.ASYNC.T / TMEM unit)"
+ ],
+ "devices": [
+  "b300"
+ ],
+ "compiler": "nvcc -gencode arch=compute_103a,code=sm_103a -O3 -cubin (explicit compute_103a/sm_103a target required for tcgen05 under nvcc 13.2.78)",
+ "data_seen_before_freezing": {
+  "baseline": "4a9f3f33 / full-rsq5 ($CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/compare/rsq5/bw/)",
+  "observations": [
+   "loop tensor_memory site_parts: hw short_scoreboard=0.01045, barrier=0.00943, wait=0.01089, not_selected=0.00162; sim has NO barrier:LDTM at all and records unit:issue_frontend_smsp=0.00488 (mapped to not_selected) because LDTM/STTM have result_latency=1, completion_latency=1, resource=issue_frontend_smsp.",
+   "kind_gaps (hw vs sim, fraction of residency): F2FP short_scoreboard 0.00325 vs 0.00068, LDTM short_scoreboard 0.00309 vs 0.00067, FADD2 short_scoreboard 0.00226 vs 0.00047, NOP short_scoreboard 0.00184 vs 0.00013, FMUL2 short_scoreboard 0.00161 vs 0.00007, FFMA2 short_scoreboard 0.00153 vs 0.00013; meanwhile NOP not_selected 0.00012 vs 0.00259, LDTM not_selected 0.00010 vs 0.00255, FENCE.VIEW not_selected 0.00004 vs 0.00084, STTM not_selected 0.00005 vs 0.00035.",
+   "FENCE.VIEW.ASYNC.T: in TRF-TUT-ATTN-BWD-FP16-R02, STTM.x16 carries r=1, FENCE.VIEW.ASYNC.T carries w=2/3 and m=00 with 0 stall on hw (even an intervening UIADD3 issues with 0 stall), while the subsequent BAR.SYNC carrying m=04/08 stalls on hw with short_scoreboard (~15-17 cyc/exec); sim stalls at FENCE.VIEW.ASYNC.T itself with arch:tmem_wait_store mapped to gmma (FENCE.VIEW gmma 0.00000 vs 0.00074).",
+   "LDTM.x128: instruction.service issue_interval_cycles is placeholder 0 (tmem.b300.r1.unrealised: ldtm_warps ran out of registers at N=4,8 and timed tcgen05.wait::ld without consuming loaded registers before clock read, failing x32/x64 controls).",
+   "UTCHMMA / UTCBAR / UTCCP.T mio_throttle: kind_gaps hw vs sim = UTCHMMA 0.00116 vs 0, UTCBAR 0.00092 vs 0, UTCCP.T 0.00059 vs 0, UTCHMMA.WS 0.00023 vs 0, UTCBAR.2CTA 0.00008 vs 0, UTCQMMA 0.00007 vs 0. In TRF-TUT-BLOCKSCALED-NVFP4-R01, 8 back-to-back UTCCP.T.S.4x32dp128bit show ~0 mio_throttle on the first ~4 and ~8.4-9.5 cyc/exec mio_throttle from #5 onward. In TRF-TUT-ATTN-BWD-FP16-R02 and TRF-TUT-PERSIST-WS-C04, back-to-back UTCHMMA and UTCBAR show large mio_throttle at issue.",
+   "HMMA: kind_gaps HMMA math_pipe_throttle hw 0.00174 vs sim 0.00214 (+0.00040, concentrated in FIF-CLASSIC-SINGLE-PREFILL-E02..E09 where HMMA.16816.F32.BF16 dominates); mma_sync v1 measured HMMA at wps=1 only (issue_interval=8.0, result_latency=20.0) without multi-warp wps sweep or per-PC stall-class verification."
+  ]
+ },
+ "questions_and_candidates": {
+  "G1_LDTM": {
+   "Q1a_write_barrier_latency": "Does LDTM raise its write barrier until blackwell.tmem.load cycles (11.4..76.4 cyc across x1..x128, 16x256b.x1, 16x32bx2.x32) and stall waiting readers with short_scoreboard? Current engine: result_latency=1 (0 short_scoreboard).",
+   "Q1b_independent_unit": "Does LDTM leave adjacent non-dependent NOP/IADD3 unblocked (0 not_selected), falsifying resource=issue_frontend_smsp?",
+   "Q1c_queue_and_scope": "For back-to-back disjoint LDTMs (x1/x4/x16/x32) and multi-warp (w=1,4,8,16), what is the queue depth before issue stalls, what hardware stall class appears on blocked LDTMs (mio_throttle vs short_scoreboard vs wait vs not_selected), and is the unit per-warp, per-SMSP, or per-SM?",
+   "Q1d_x128_interval": "What is LDTM.x128 issue_interval_cycles? Measured by two independent methods: (i) paired single-warp load ld.pair.x128_x16 (144 regs, no spill) against controls ld.pair.x32_x16 (16 cyc) and ld.pair.x64_x16 (32 cyc), and (ii) multi-warp ld.x128.w1/w4/w8 (<= 256 threads, <= 65280 regs). Hypothesis: ~64 cyc."
+  },
+  "G2_STTM_FENCE": {
+   "Q2a_fence_placement_and_class": "Does FENCE.VIEW.ASYNC.T (tcgen05.wait::st) issue without stalling itself and instead hold its write barrier until prior STTM completes (blackwell.tmem.store cycles), stalling the barrier waiter with short_scoreboard? What happens for empty FENCE.VIEW.ASYNC.T and for tcgen05.wait::ld?",
+   "Q2b_sttm_unit_rbar_sharing": "Does STTM leave adjacent non-dependent ALU unblocked? When does STTM's read barrier (r=...) release when overwriting source registers? What is STTM burst queue depth, stall class, multi-warp scope (w=1/4/8), and does STTM share its TMEM unit/queue with LDTM (stld.mix.x32)?"
+  },
+  "G3_TCGEN05_QUEUE": {
+   "Q3a_queue_depth_and_rate": "In bursts of UTCCP.T (4x32dp128bit ~8.4 cyc; 128x256b ~64 cyc) and UTCHMMA (f16 m128n128k16 beat 32 cyc), at which exact command index k does mio_throttle start, and does steady-state per-op mio_throttle match SM tensor service duration?",
+   "Q3b_utcbar_slot": "In interleaved {UTCHMMA; UTCBAR} bursts (umma.bar.n8), does UTCBAR occupy a slot in the same command queue and stall with mio_throttle?",
+   "Q3c_sharing_and_scope": "Do UTCHMMA and UTCCP.T share one command queue (umma.cp.mix)? Is the queue per-warp/per-SMSP or per-SM (cp.p2.diff_smsp, umma.p2.diff_smsp)?"
+  },
+  "G4_HMMA": {
+   "Q4a_scaling_and_classes": "For HMMA.16816.F32.BF16 (and .F16 control), verify dependent result latency (~20 cyc), single-warp independent cadence, multi-warp scaling across w=1,4,8,16,32 (1,1,2,4,8 warps/SMSP) to distinguish per-SMSP 8 cyc vs 4 cyc vs per-SM, per-PC math_pipe_throttle / not_selected / wait / dispatch_stall split, and interaction with interleaved MUFU.EX2 (hmma.mufu.mix.w8)."
+  }
+ },
+ "cells": {
+  "common": "grid=148 (1 CTA/SM across all 148 B300 SMs), iters=64, 4 launches direct value check + capture + 2 independent ncu passes (CYCLESCOPE_NCU_SAMPLING_INTERVAL=0, /usr/local/cuda/bin/ncu) + replay with build-4a9f3f33. Every kernel writes [clk0, clk1, check_word, scratch] per thread via ptx_runner (--arg out:4 --arg u32:64) and validates exact TMEM/MMA numeric results into check_word.",
+  "G1_LDTM": [
+   "ld.lat.x1 (w1)",
+   "ld.lat.x4 (w1)",
+   "ld.lat.x16 (w1)",
+   "ld.lat.x32 (w1)",
+   "ld.lat.x64 (w1)",
+   "ld.lat.x128 (w1)",
+   "ld.lat.16x256b.x1 (w1)",
+   "ld.lat.16x32bx2.x32 (w1)",
+   "ld.wait_ld.x32 (w1)",
+   "ld.x32.indep_alu (w1)",
+   "ld.burst.x1.n8 (w1)",
+   "ld.burst.x4.n8 (w1)",
+   "ld.burst.x16.n8 (w1)",
+   "ld.burst.x32.n4 (w1)",
+   "ld.pair.x32_x16 (w1)",
+   "ld.pair.x64_x16 (w1)",
+   "ld.pair.x128_x16 (w1)",
+   "ld.x32.w4 (w4)",
+   "ld.x32.w8 (w8)",
+   "ld.x32.w16 (w16)",
+   "ld.x128.w4 (w4)",
+   "ld.x128.w8 (w8)"
+  ],
+  "G2_STTM_FENCE": [
+   "st.fence.x1 (w1)",
+   "st.fence.x4 (w1)",
+   "st.fence.x16 (w1)",
+   "st.fence.x32 (w1)",
+   "st.fence.x64 (w1)",
+   "st.fence.x128 (w1)",
+   "st.fence.empty (w1)",
+   "st.x32.indep_alu (w1)",
+   "st.x32.rbar (w1)",
+   "st.burst.x16.n8 (w1)",
+   "st.burst.x32.n4 (w1)",
+   "st.x32.w4 (w4)",
+   "st.x32.w8 (w8)",
+   "stld.mix.x32 (w1)"
+  ],
+  "G3_TCGEN05_QUEUE": [
+   "cp.n1 (w4, warp0 elected)",
+   "cp.n4 (w4, warp0 elected)",
+   "cp.n8 (w4, warp0 elected)",
+   "cp.n16 (w4, warp0 elected)",
+   "cp.big.n8 (w4, warp0 elected, 128x256b)",
+   "umma.n1 (w4, warp0 elected, f16 m128n128k16)",
+   "umma.n4 (w4, warp0 elected)",
+   "umma.n8 (w4, warp0 elected)",
+   "umma.n16 (w4, warp0 elected)",
+   "umma.bar.n8 (w4, warp0 elected, 8x {UTCHMMA; UTCBAR})",
+   "umma.cp.mix (w4, warp0 elected, 4 UTCHMMA + 8 UTCCP)",
+   "cp.p2.diff_smsp (w4, warps 0&1 elected, 8 UTCCP each)",
+   "umma.p2.diff_smsp (w4, warps 0&1 elected, 8 UTCHMMA each)"
+  ],
+  "G4_HMMA": [
+   "hmma.lat.bf16 (w1)",
+   "hmma.indep.bf16.w1 (w1)",
+   "hmma.indep.f16.w1 (w1)",
+   "hmma.indep.bf16.w4 (w4)",
+   "hmma.indep.bf16.w8 (w8)",
+   "hmma.indep.bf16.w16 (w16)",
+   "hmma.indep.bf16.w32 (w32)",
+   "hmma.mufu.mix.w8 (w8)"
+  ]
+ },
+ "sass_gate": "Disassemble every built cubin with nvdisasm -c -hex. Verify every kernel symbol is present, contains the exact expected target opcode counts inside its timed loop (LDTM / STTM / FENCE.VIEW.ASYNC.T / UTCCP / UTCHMMA / UTCBAR / HMMA), has 0 LDL/STL register spills in the loop, and record exact control words (stall, yield, wr_bar, rd_bar, wait_mask) for every loop instruction before running on GPU.",
+ "readings": "Per-PC cycles per execution on both ncu passes (reference-a, reference-b) side by side with baseline replay (build-4a9f3f33) via tools/microbench/tmem_basic/brief.py and tools/microbench/attribution_check/show_cell.py, plus per-thread median/IQR in-kernel clock deltas (clk1 - clk0) / iters from direct runs.",
+ "not_allowed": "No engine/tree/mapping install from this protocol; no fitting to full-GPU cases; no Hopper tree/code edits; no edits to python/cyclescope/stall/.",
+ "addenda": [
+  {
+   "date": "2026-11-26",
+   "before_gpu_data": true,
+   "after_compile": "s4-bw-tmem-survey1 (f6d9db8e, build-only; SASS gate caught 20/57 failures and exited before any direct/capture/ncu/replay run)",
+   "observed": "All 4 cubins compiled cleanly with 0 LDL/STL spills and all 14 STTM/FENCE cells, all 13 UTCCP/UTCHMMA/UTCBAR cells, and 7/8 HMMA cells passed SASS gate. Two compiler-only issues tripped the gate: (1) ptxas -O3 auto-unrolled/peeled the small loops in tmem_ld.cu by 4x (despite #pragma unroll 1), producing 4x LDTM copies per window and CSE-ing loads across unrolled iterations; (2) in hmma.mufu.mix.w8, ptxas constant-folded ex2.approx.ftz.f32(0.0f) into literal 2.0f in FADD, leaving 0 MUFU instructions.",
+   "change": "No change to cell matrix, protocol questions, or readings. Pure codegen fixes: (1) increment the loop counter in tmem_ld.cu via inline asm volatile(\"add.u32 %0, %0, 1;\" : \"+r\"(it) :: \"memory\") so ptxas cannot unroll or CSE across iterations; (2) in hmma.mufu.mix.w8, derive 8 distinct runtime float inputs (iters - 64 + 0..7, values 0..7) so ptxas can neither constant-fold nor CSE the 8 MUFU.EX2 instructions, checking fabsf(mufu_sum - 255.0f * iters) <= 0.5f * iters. Rebuild cleanly with FORCE_BUILD=1 in s4-bw-survey2."
+  },
+  {
+   "date": "2026-11-26",
+   "before_gpu_data": true,
+   "after_compile": "s4-bw-tmem-survey2 (8673331c, build-only; SASS gate 38/57 clean, exited before any GPU run)",
+   "observed": "hmma.mufu.mix.w8 now passes SASS gate (exact 4 HMMA + 8 MUFU.EX2, 0 spills). The 19 remaining failures are all in tmem_ld.cu: ptxas -O3 still recognizes the inline-asm add.u32 induction variable and 4x-unrolls/peels loops with <=4 LDTMs (and CSEs 3 of 4 LDTMs in the unrolled body).",
+   "change": "No change to cell matrix, protocol questions, or readings. Pure codegen fix in tmem_ld.cu: change loop condition in all 5 loop helpers from `it < iters` to `it < iters && acc != 0xFFFFFFFFu` (data-dependent exit on LDTM's loaded accumulator, always true at runtime since acc <= 512) so ptxas cannot apply count-based 4x unrolling or cross-iteration CSE. Rebuild cleanly with FORCE_BUILD=1 in s4-bw-survey3."
+  },
+  {
+   "date": "2026-11-26",
+   "when": "readings (clone s4-bw-survey3 at b89c0995, job s4-bw-tmem-survey3 on queue/B300 <gpu-node>; root $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tmem_basic; 57/57 SASS gate clean, 57/57 direct values 0 wrong threads, 57/57 capture, 57/57 reference-a & reference-b, 57/57 baseline replay with build-4a9f3f33; tmem_basic_RC=0). Nothing installed.",
+   "G1_LDTM": "Write-barrier completion latency (issue -> barrier-waiting IADD3, pass a / pass b short_scoreboard + 2 cyc stall): x1 9.74/9.61 (11.7 vs leaf 11.44), x4 10.29/10.78 (12.5 vs 12.45), x16 16.71/16.42 (18.6 vs 18.25), x32 24.98/24.49 (26.7 vs 26.99), x64 40.74/41.45 (43.1 vs 43.73), x128 73.09/72.90 (75.0 vs 76.41), 16x256b.x1 16.44/16.49 (18.5 vs 18.11). Direct clocks step by exact +6/+8/+16/+32 across x4/x16/x32/x64/x128 (L(xN) = 10 + N/2). Issue behavior: LDTM does NOT stall issue_frontend_smsp or block adjacent NOP / back-to-back LDTMs (ld.wait_ld.x32 NOP hw 0.96 vs sim 16.00; ld.burst.x16.n8 all 8 LDTMs issue with 0 stall; ld.burst.x32.n4 all 4 LDTMs issue with 0 stall; ld.lat.16x32bx2.x32 2nd LDTM issues with 0 stall and reader waits 39.71/39.80 = 26+16-2). Instead, back-to-back LDTMs serialize on a per-SMSP TMEM datapath pipe and delay write-barrier release (short_scoreboard). LDTM.x128 issue/service interval: ld.pair.x32_x16 direct 84.39 (short_sb 30.0/31.3), ld.pair.x64_x16 direct 100.39 (+16.00, short_sb 46.8/46.7), ld.pair.x128_x16 direct 132.39 (+32.00, short_sb 79.0/78.6) -> LDTM.x128 service interval = 64.0 cycles exact. Scope: w4 (1 warp/SMSP) matches w1 identically for both x32 (72.38 vs 72.39, short_sb 24.75 vs 24.98) and x128 (120.38 vs 120.39, short_sb 72.45 vs 73.09) -> strictly per-SMSP; w8/w16 contend on the per-SMSP pipe (x32.w8 +2.3 short_sb, x32.w16 +5.5 short_sb, x128.w8 +15.0 short_sb) with 0 issue stall on LDTM.",
+   "G2_STTM_FENCE": "FENCE.VIEW.ASYNC.T never stalls at issue on hardware (0.80-1.15 cyc = selected only across all 14 cells, vs sim 12-76 cyc of arch:tmem_wait_store->gmma + unit:issue_frontend_smsp->not_selected). Instead FENCE.VIEW.ASYNC.T raises its wr_bar until max(now + empty_fence_lat (~11 cyc), prior STTM/LDTM completion), stalling the barrier waiter (BAR.SYNC) with short_scoreboard: empty 5.81/5.66 (11.8 total), x1 9.51/9.71, x4 10.59/10.26, x16 16.54/16.53, x32 24.11/24.60, x64 40.21/40.56, x128 72.68/72.43 (all matching blackwell.tmem.store.cycles - 3 within 0.6 cyc). STTM read-barrier (st.x32.rbar): VIADD R4 waiting on STTM rd_bar=0 stalls 22.27/22.01 cyc with short_scoreboard (~store_cycles - 3 = 24 cyc from STTM issue), after which BAR.SYNC waiting on FENCE has 0 stall. Sharing: stld.mix.x32 (STTM.x32 -> LDTM.x32 -> FENCE -> BAR.SYNC) has 0 issue stall on LDTM and FENCE, and BAR.SYNC waits 39.49/39.31 cyc short_scoreboard (= 16 + 27 - 4 = 39.0) -> STTM and LDTM share the exact same per-SMSP TMEM datapath pipe. Scope: st.x32.w4 matches w1 (short_sb 24.48 vs 24.11) -> per-SMSP.",
+   "G3_TCGEN05_QUEUE": "UTCHMMA, UTCCP.T, and UTCBAR share a two-level bounded command queue generating mio_throttle at issue (sim currently 0.00 everywhere, dumping all wait onto SYNCS.PHASECHK long_scoreboard): (1) Per-warp L1 front queue of depth 4 (ops #1..#4 of every warp always have 0.00 mio_throttle in all single- and two-producer cells), draining serially to L2 with ~12 cyc latency and 6 cyc spacing for UTCHMMA/UTCBAR, 4 cyc for UTCCP; (2) Per-SM L2 queue of depth 2 shared by all warps/SMSPs and by UTCHMMA + UTCCP (proving shared queue: umma.cp.mix 4 UTCHMMA + 8 UTCCP stalls UTCCP #1 at 7.9, #3 at 27.5, #4-#6 at 63-64, #7 at 37.2, #8 at 6.8; umma.p2.diff_smsp stalls #5 at 9.9, #6 at 65.7, #7-#8/bar at 127.5 = 2x64; cp.p2.diff_smsp stalls #5 at 7.5, #6-#8/bar at 13.4-15.1 = 2x8.4). UTCBAR passes through L1 in FIFO order (blocked behind a full L2, taking 0 L2 slots once transferred; umma.bar.n8 alternates UTCHMMA ~5.8 / UTCBAR ~56.3 = 64 cyc/pair). UTCHMMA (beat=64) releases its L2 slot at start + 32 (= 0.5*beat, experimental for general beat) while holding the tensor pipe for full beat=64; UTCCP holds L2 for full copy service duration (cp.big.n8 #7 = 61.7 vs umma.n8 #7 = 27.2). Standalone 2-level toy model reproduces all 9 burst/mix/2-warp cells with mean relative error 0.077 (0.012-0.059 on long bursts).",
+   "G4_HMMA": "HMMA.16816.F32.BF16 / .F16 already matches hardware across all 8 cells: lat.bf16 hw_cyc 11608 vs sim 11148 (pc_class_err 0.056), indep w1/f16/w4 identical at 102.0 direct cyc/iter (strictly per-SMSP, 8.0 cyc/op), w8 hw_loop 131.22 vs sim 130.73 (pc_class_err 0.063, math_pipe_throttle 28.0 vs 26.9), w16 hw_loop 265.29 vs sim 259.69 (pc_class_err 0.121, math 143.4 vs 130.0), w32 total kernel cycles 36535 vs 35204 (ratio 0.964; avg residency 28037 vs 34411 due to Stage-3 non-uniform warp completion IQR=204, not HMMA interval), mufu.mix.w8 hw_loop 73.14 vs sim 73.23 (pc_class_err 0.133). Verdict: HMMA timing and resource (8.0 / 20.0 / matrix_smsp) are confirmed accurate; no HMMA change will be installed."
+  }
+ ]
+}

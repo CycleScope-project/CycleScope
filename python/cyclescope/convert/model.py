@@ -153,6 +153,7 @@ class LaunchFacts:
     occupancy_blocks_per_sm: int | None = None
     occupancy_active_clusters: int | None = None
     function_prior_launches: int = 0
+    function_code_bytes: int = 0
     reference_sm_clock_khz: int | None = None
     reference_cache_control: str | None = None     # "none" | "all"
     placements: dict = field(default_factory=dict)  # cta_linear -> Placement

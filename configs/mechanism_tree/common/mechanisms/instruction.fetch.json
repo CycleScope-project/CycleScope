@@ -24,6 +24,9 @@
   "fetch_parallelism": {
    "kind": "constant"
   },
+  "gcc_cycles_per_line": {
+   "kind": "constant"
+  },
   "l0_ways": {
    "kind": "constant"
   },
@@ -31,6 +34,9 @@
    "kind": "constant"
   },
   "launch_prefetch_bytes": {
+   "kind": "constant"
+  },
+  "launch_stream_cycles_per_line": {
    "kind": "constant"
   },
   "line_bytes": {

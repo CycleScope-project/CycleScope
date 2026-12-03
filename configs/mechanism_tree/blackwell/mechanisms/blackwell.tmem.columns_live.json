@@ -17,6 +17,168 @@
      "sources": [
       "mechtree.w6.tmem.live_column_budget"
      ]
+    },
+    "empty_fence_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 11.0
+     },
+     "sources": [
+      "tmem_basic.b300.v1"
+     ]
+    },
+    "sttm_read_barrier_lead_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 3.0
+     },
+     "sources": [
+      "tmem_basic.b300.v1"
+     ]
+    },
+    "tcgen05_l1_depth": {
+     "model": {
+      "kind": "constant",
+      "value": 4
+     },
+     "sources": [
+      "tmem_basic.b300.v1"
+     ]
+    },
+    "tcgen05_l2_depth": {
+     "model": {
+      "kind": "constant",
+      "value": 2
+     },
+     "sources": [
+      "tmem_basic.b300.v1"
+     ]
+    },
+    "tcgen05_l1_latency_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 13.0
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
+    },
+    "tcgen05_l1_drain_mma_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 6.0
+     },
+     "sources": [
+      "tmem_basic.b300.v1"
+     ]
+    },
+    "tcgen05_l1_drain_copy_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 4.0
+     },
+     "sources": [
+      "tmem_basic.b300.v1"
+     ]
+    },
+    "tcgen05_l1_drain_commit_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 6.0
+     },
+     "sources": [
+      "tmem_basic.b300.v1"
+     ]
+    },
+    "tcgen05_mma_l2_release_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 36.0
+     },
+     "sources": [
+      "tmem_2cta.b300.v1"
+     ]
+    },
+    "tcgen05_l1_latency_copy_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 11.0
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
+    },
+    "tcgen05_l1_drain_mma_pair_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 7.0
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
+    },
+    "tcgen05_l1_drain_block_scaled_pair_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 8.0
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
+    },
+    "tcgen05_l1_drain_commit_pair_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 5.0
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
+    },
+    "tcgen05_pair_queue_depth": {
+     "model": {
+      "kind": "constant",
+      "value": 15
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
+    },
+    "tcgen05_pair_staging_depth": {
+     "model": {
+      "kind": "constant",
+      "value": 2
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
+    },
+    "tcgen05_pair_release_mma_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 86.0
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
+    },
+    "tcgen05_pair_release_mma_operand_read_ratio": {
+     "model": {
+      "kind": "constant",
+      "value": 0.75
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
+    },
+    "tcgen05_pair_release_copy_cycles": {
+     "model": {
+      "kind": "constant",
+      "value": 40.0
+     },
+     "sources": [
+      "tcgen05_queue.b300.v1"
+     ]
     }
    },
    "scope": "sm"

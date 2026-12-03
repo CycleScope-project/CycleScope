@@ -1,0 +1,155 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "membar_fence_drain",
+ "version": 1,
+ "frozen_before_gpu": true,
+ "date": "2026-12-02",
+ "kind": "measurement and decision (STS -> MEMBAR.ALL.CTA -> FENCE.VIEW.ASYNC.S -> BAR.SYNC drain boundary, per-PC long_scoreboard landing on FENCE vs BAR.SYNC, scope, and byte/wavefront scaling)",
+ "mechanisms": [
+  "storage.shared.fence",
+  "storage.shared.acceptance_sm",
+  "storage.shared.acceptance_smsp",
+  "instruction.service"
+ ],
+ "devices": [
+  "h100",
+  "b300"
+ ],
+ "why": "After Sprint 2 WP-3, MEMBAR.ALL.CTA drains fence_dirty_until_[w.warp_index] onto w.control_floor (booked to FENCE.VIEW.ASYNC.S PC via control:membar:MEMBAR.ALL.CTA) and clears fence_dirty_bytes_[w.warp_index] and fence_dirty_until_[w.warp_index] to zero. Consequently, FENCE.VIEW.ASYNC.S sees zero dirty bytes and raises its write barrier wb=k only to now + result_latency_cycles (9.0 - 2.0 stall = 7.0 cyc/exec on downstream BAR.SYNC). Across real kernels on both B300 (CUF-DSL-DENSE-PERSIST-C04, FIF-BMM-FP8-2C-C10, TRF-GLUON07-PERSISTENT-R05) and H100 (triton_matmul_fp8_23), hardware exhibits 31-199 cyc/exec of long_scoreboard directly on BAR.SYNC (waiting on FENCE.VIEW.ASYNC.S's wb=k), leaving B300 loop cta_barrier with hw[long_scoreboard]=0.01734 and -0.94% attribution gap.",
+ "data_seen_before_freezing": [
+  "Topic 2 t2-cta-barrier/compare-v1 site_gaps.tsv (B300 loop cta_barrier gap -0.01727 with hw[long_scoreboard]=0.01734 vs sim=0.00496)",
+  "Per-PC breakdowns from real kernels: BW CUF-DSL-DENSE-PERSIST-C04 0x2270/80 (FENCE hw 71.4 vs sim 115.2, BAR hw 63.5 vs sim 7.0) and 0x2860/70 (FENCE hw 85.6 vs sim 152.4, BAR hw 62.0 vs sim 7.0); BW FIF-BMM-FP8-2C-C10 0x2500/10 (FENCE hw 42.3 vs sim 25.1, BAR hw 57.3 vs sim 7.0); BW TRF-GLUON07-PERSISTENT-R05 0x2630/40 (FENCE hw 157.4 vs sim 104.5, BAR hw 30.8 vs sim 7.0); HP triton_matmul_fp8_23 0x1ab0/c0 (FENCE hw 136.4 vs sim 371.6, BAR hw 198.5 vs sim 7.0)",
+  "H100 fence_drain_basic (lsb-s1): fd.w1.sts16.fv and fd.w4.sts16.mbfv (note: B300 never ran fence_drain_basic, and fd_w1_sts16_fv lacked a trailing bar.sync inside the timed block)"
+ ],
+ "probe": {
+  "frame": "Minimal bar.sync 0 prologue, %clock bracket around the outer loop ONLY (no internal %clock reads inside LOOP), epilogue bar.sync 0 + SMEM load check to prevent DCE. Dynamic SMEM <= 32768 B; ptxas lowers fence.proxy.async.shared::cta to MEMBAR.ALL.CTA (wb=--, rb=k, st=6) -> FENCE.VIEW.ASYNC.S (wb=k, wm=1<<k, st=2), followed immediately by bar.sync 0 (BAR.SYNC with wm=1<<k).",
+  "cells": {
+   "mf.clean.w{1,4,8}": "Clean fence baseline with 0 STS -> fence.proxy.async.shared::cta -> bar.sync 0 across W in {1, 4, 8} warps/CTA (1 CTA/SM).",
+   "mf.sts4.w1": "1 warp: 4x disjoint bank-conflict-free STS.128 -> fence.proxy.async.shared::cta -> bar.sync 0.",
+   "mf.sts16.w{1,4,8}": "W in {1, 4, 8} warps: 16x disjoint bank-conflict-free STS.128 -> fence.proxy.async.shared::cta -> bar.sync 0.",
+   "mf.sts32.w4": "4 warps: 32x disjoint bank-conflict-free STS.128 -> fence.proxy.async.shared::cta -> bar.sync 0.",
+   "mf.sts16.u32.w4": "4 warps: 16x disjoint bank-conflict-free STS (32-bit, 1/4 bytes, 1 wavefront) -> fence.proxy.async.shared::cta -> bar.sync 0.",
+   "mf.sts16.bc.w4": "4 warps: 16x disjoint 32-way bank-conflicted STS.128 (same 2048 B/warp, high wavefronts) -> fence.proxy.async.shared::cta -> bar.sync 0.",
+   "mf.sts16.w4.mb_only": "4 warps: 16x disjoint STS.128 -> fence.acq_rel.cta (MEMBAR.ALL.CTA only, no FENCE.VIEW.ASYNC.S) -> bar.sync 0.",
+   "mf.sts16.w4.sep": "4 warps: 16x disjoint STS.128 -> fence.proxy.async.shared::cta -> 8x dependent IMAD (~32 cyc) -> bar.sync 0.",
+   "mf.asym.w4": "4 warps: warps 1..3 pump 32x STS.128 + bar.sync 0 (no fence); warp 0 delays 8 IMADs with 0 STS, then runs fence.proxy.async.shared::cta -> dedicated bar.sync 0.",
+   "mf.delay400.w4": "4 warps: 16x disjoint STS.128 -> 100x dependent IMAD (~400 cyc) -> fence.proxy.async.shared::cta -> bar.sync 0."
+  },
+  "gate": "tools/microbench/membar_fence_drain/gate.py checks exact STS count/mnemonic, exact MEMBAR.ALL.CTA and FENCE.VIEW.ASYNC.S counts, >= 6 IMAD between FENCE.VIEW.ASYNC.S and BAR.SYNC in mf_sts16_sep, and distinct BAR.SYNC PC after FENCE.VIEW.ASYNC.S in mf_asym."
+ },
+ "runner": "tools/microbench/membar_fence_drain/run.sh (direct check + capture + reference a/b + replay with baseline t2 build-v1)",
+ "per_pc_criteria": {
+  "target_pcs": "Loop-body MEMBAR.ALL.CTA, FENCE.VIEW.ASYNC.S, post-FENCE IMAD (in mf_sts16_sep), BAR.SYNC, and post-BAR.SYNC PCs; classes long_scoreboard, wait, membar, barrier, mio_throttle, not_selected.",
+  "reference": "Two independent hardware ncu passes (reference-a, reference-b) via cyclescope.stall.compare.compare_case(scope='loops'), plus direct clock median (t1-t0)/n.",
+  "acceptance_rule": "Engine rule and leaf parameters are frozen after inspecting Phase 1 hardware readings in addenda[]. On Phase 2 replay, per-PC long_scoreboard and wait on FENCE.VIEW.ASYNC.S, post-FENCE IMAD, and BAR.SYNC across all 14 cells on both H100 and B300 must match hardware mechanism and reduce B300/H100 loop cta_barrier and overall attribution gaps."
+ },
+ "questions_and_decision_rules": {
+  "Q1_clean_and_contention": "In mf.clean.w{1,4,8}, what are clean FENCE.VIEW.ASYNC.S and BAR.SYNC long_scoreboard/wait latencies and SM/SMSP contention with 0 STS?",
+  "Q2_dirty_scaling_K_W": "Across mf.sts4.w1, mf.sts16.w{1,4,8}, and mf.sts32.w4, how does hardware split long_scoreboard between FENCE.VIEW.ASYNC.S (waiting on MEMBAR rb) and BAR.SYNC (waiting on FENCE wb) vs K and W?",
+  "Q3_width_and_bank_conflict": "Comparing mf.sts16.u32.w4 (1/4 bytes, 1 wavefront) and mf.sts16.bc.w4 (same bytes, 32-way bank conflict) against mf.sts16.w4, does drain depend on SMEM acceptance/wavefronts or store byte count or instruction count?",
+  "Q4_mb_only_vs_mbfv": "Comparing mf.sts16.w4.mb_only vs mf.sts16.w4, what is the hardware long_scoreboard/membar cost of MEMBAR.ALL.CTA alone before BAR.SYNC, and how does adding FENCE.VIEW.ASYNC.S change it?",
+  "Q5_fence_wait_mechanism": "In mf.sts16.w4.sep (8 IMADs between FENCE.VIEW.ASYNC.S and BAR.SYNC), does wait happen in-order at the first post-FENCE IMAD (control_floor) or solely at BAR.SYNC via FENCE's wb=k (long_scoreboard reduced by ~32 cyc of IMAD)?",
+  "Q6_scope_per_warp_vs_cta": "In mf.asym.w4, does warp 0 (0 STS of its own while warps 1..3 pump 32x STS.128) incur dirty drain on FENCE.VIEW.ASYNC.S or on its dedicated BAR.SYNC?",
+  "Q7_elapsed_decay": "In mf.delay400.w4, do both FENCE.VIEW.ASYNC.S and BAR.SYNC long_scoreboard decay back to mf.clean.w4 once ~400 cyc elapse after STS?"
+ },
+ "not_allowed": "Do not modify simulator or mechanism leaves before recording Phase 1 H100 + B300 GPU readings in addenda[].",
+ "addenda": [
+  {
+   "id": "phase1_hardware_measurement_and_decision",
+   "date": "2026-12-02",
+   "status": "frozen",
+   "artifacts": {
+    "h100": "$A/stall-attribution/attr-mem-sync/t3-membar-fence/microbench/h100",
+    "b300": "$A/stall-attribution/attr-mem-sync/t3-membar-fence/microbench/b300",
+    "probe_builds": {
+     "h100": "$A/microbench/membar_fence_drain/h100/build",
+     "b300": "$A/microbench/membar_fence_drain/b300/build"
+    },
+    "gate_rc": "membar_fence_drain_chain_RC=0 on both H100 (ams-t3-mb-hp7, 14/14 cells) and B300 (ams-t3-mb-bwa5, 14/14 cells)"
+   },
+   "phase1_hw_summary_per_exec": {
+    "mf.clean.w1": "H100 FENCE lsb=2.1, BAR lsb=18.9 (dt/it=57.11); B300 FENCE lsb=2.0, BAR lsb=19.0 (dt/it=59.68)",
+    "mf.clean.w4": "H100 FENCE lsb=2.0, BAR lsb=20.7 (dt/it=60.25); B300 FENCE lsb=2.0, BAR lsb=20.7 (dt/it=61.39)",
+    "mf.clean.w8": "H100 FENCE lsb=2.0, BAR lsb=22.5 (dt/it=70.28); B300 FENCE lsb=1.9, BAR lsb=22.6 (dt/it=71.34)",
+    "mf.sts4.w1": "H100 FENCE lsb=29.9, BAR lsb=22.0; B300 FENCE lsb=30.0, BAR lsb=22.0",
+    "mf.sts16.w1": "H100 FENCE lsb=86.0, BAR lsb=21.9; B300 FENCE lsb=86.0, BAR lsb=22.0",
+    "mf.sts16.w4": "H100 FENCE lsb=140.1, BAR lsb=29.3; B300 FENCE lsb=162.0, BAR lsb=36.1",
+    "mf.sts16.w8": "H100 FENCE lsb=131.9, BAR lsb=58.4; B300 FENCE lsb=151.7, BAR lsb=63.0",
+    "mf.sts32.w4": "H100 FENCE lsb=139.9, BAR lsb=29.5; B300 FENCE lsb=160.4, BAR lsb=34.3",
+    "mf.sts16.u32.w4": "H100 FENCE lsb=8.6, BAR lsb=19.9; B300 FENCE lsb=8.5, BAR lsb=20.0",
+    "mf.sts16.bc.w4": "H100 FENCE lsb=1147.1, BAR lsb=282.4; B300 FENCE lsb=1148.6, BAR lsb=252.1",
+    "mf.sts16.w4.mb_only": "H100 NOP lsb=139.9, ssb=0.0, BAR lsb=0.0; B300 NOP lsb=161.8, ssb=0.0, BAR lsb=0.0",
+    "mf.sts16.w4.sep": "H100 FENCE lsb=140.0, ssb=0.0, UIADD3=0.0, BAR lsb=0.0; B300 FENCE lsb=161.4, ssb=0.0, UIADD3=0.0, BAR lsb=0.0",
+    "mf.asym.w4_warp0": "H100 FENCE lsb=2.0, BAR lsb=102.0; B300 FENCE lsb=2.2, BAR lsb=93.0",
+    "mf.delay400.w4": "H100 FENCE lsb=1.9, BAR lsb=19.1; B300 FENCE lsb=2.0, BAR lsb=20.0"
+   },
+   "frozen_laws": [
+    "L1 (MEMBAR.ALL.CTA): strictly per-warp (w.warp_index), clean latency = 8.0 cycles on both H100 and B300 (replaces B300 9.0), and subsumes earlier STS read barriers <= MEMBAR floor (mb_only NOP wt=0x3f and sep FENCE wt=0x1f sample 0.0 short_scoreboard and 140-162 cyc long_scoreboard).",
+    "L2 (FENCE.VIEW.ASYNC.S scope): CTA-wide and self-expiring (NOT cleared by MEMBAR.ALL.CTA or by an earlier warp's FENCE.VIEW.ASYNC.S); clean warp 0 in mf.asym.w4 waits 102.0 (H100) / 93.0 (B300) cyc long_scoreboard on BAR.SYNC while multi-warp dirty cells wait 29-282 cyc and mf.delay400.w4 decays to 19.1/20.0.",
+    "L3 (FENCE.VIEW.ASYNC.S latency, placement, serialization): clean latency = 22.0 cycles on both H100 and B300 (3 + 18.9/19.0 = 22.0), carried strictly on write barrier wb (no control_floor when scoreboard_write < NO_BARRIER; mf.sts16.w4.sep UIADD3 = 0.0), with SM-scoped post-issue completion serialization service_interval_cycles = 1.0 (mf.clean.w1/w4/w8 BAR lsb grows 18.9 -> 20.7 -> 22.5 while FENCE lsb stays flat 2.0/2.0/2.0 with 0 issue-side fence_view_async_sm stall).",
+    "L4 (STS completion frontier): store_done = max(shared_accept_end, ceil(warp_queue_release)) because on B300 warp_queue drainer (sm_start_interval_cycles=4.55) paces stores while acceptance runs faster, fixing B300 mf.sts32.w4 and mf.sts16.w8 under-prediction."
+   ],
+   "frozen_leaf_changes": {
+    "storage.shared.fence": "cycles=0.0, enabled=1, service_interval_cycles=1.0 (common field_models adds service_interval_cycles)",
+    "instruction.service.FENCE.VIEW.ASYNC.S": "result_latency_cycles=22.0, completion_latency_cycles=22.0, issue_interval_cycles=0.0, resource=issue_frontend_smsp (both H100 & B300)",
+    "instruction.service.MEMBAR.ALL.CTA": "result_latency_cycles=8.0, completion_latency_cycles=8.0 (B300 updated from 9.0 to 8.0)"
+   }
+  },
+  {
+   "id": "phase2_replay_and_full_gpu_verification",
+   "date": "2026-12-02",
+   "status": "verified",
+   "artifacts": {
+    "build": "$A/stall-attribution/attr-mem-sync/t3-membar-fence/build-v1",
+    "microbench_v1": {
+     "h100": "$A/stall-attribution/attr-mem-sync/t3-membar-fence/microbench-v1/h100",
+     "b300": "$A/stall-attribution/attr-mem-sync/t3-membar-fence/microbench-v1/b300"
+    },
+    "full_gpu_v1": "$A/stall-attribution/attr-mem-sync/t3-membar-fence/full-v1",
+    "compare_v1": "$A/stall-attribution/attr-mem-sync/t3-membar-fence/compare-v1"
+   },
+   "gates": {
+    "tree_validate_strict": "0 violations (h100 366 leaves, b300 486 leaves)",
+    "ctest": "18/18 passed (including updated b21_smsp_accept_sm, s2_fence_per_warp_asym, pl_fence_service_waiter and new t3_fence_{wb_sep,cta_nonclearing,sm_serialize}, t3_membar_subsumes_sts_rbar)",
+    "pytest": "548 passed in 59.58s (in-pod ams-t3-v1-build3)",
+    "microbench_replay": "14/14 H100 + 14/14 B300 run_rows_RC=0, hard=0",
+    "full_gpu_500x2": "hp 500/500 ok, bw 500/500 ok (missing=0, unsupported=0, hard=0, 16/16 pods _RC=0)"
+   },
+   "microbench_sim_v1_highlights": {
+    "mf.clean.w1": "FENCE lsb=2.0/2.0 (HW 2.1/2.0), BAR lsb=19.0/19.0 (HW 18.9/19.0)",
+    "mf.clean.w4": "FENCE lsb=2.0/2.0 (HW 2.0/2.0), BAR lsb=20.5/20.5 (HW 20.8/20.7)",
+    "mf.clean.w8": "H100 BAR=21.0 (HW 22.5), B300 BAR=20.7 (HW 22.6); 0 unit:fence_view_async_sm",
+    "mf.sts16.w4.mb_only": "H100/B300 NOP ssb=0.0/0.0 (was 135.6/123.0, HW 0.0/0.1), lsb=161.0/183.0 (HW 140.0/161.8)",
+    "mf.sts16.w4.sep": "post-FENCE UIADD/VIADD=0.0/0.0 (was 3.5 B300, HW 0.0), BAR=0.0/0.0",
+    "mf.asym.w4": "clean warp 0 FENCE=2.0/2.0 (HW 2.0/2.2), BAR=117.1/118.4 (was 8.0, HW 102.0/93.0)",
+    "mf.sts32.w4_and_sts16.w8_b300": "FENCE fixed from collapsed 22.1/27.0 to 183.0/237.8 (HW 160.4/151.7), BAR=21.8/29.3 (was 8.0, HW 34.3/63.0)"
+   },
+   "full_gpu_10_layer_vs_t2_and_lsbs3": {
+    "h100": {
+     "attribution_error": "0.2103 (lsbs3) -> 0.2082 (t2) -> 0.2071 (t3, -0.0011 vs t2, -0.0033 vs lsbs3)",
+     "site_residency_error": "0.1956 (lsbs3) -> 0.1945 (t2) -> 0.1922 (t3, -0.0023 vs t2, -0.0034 vs lsbs3)",
+     "pc_residency_error": "0.4640 (lsbs3) -> 0.4621 (t2) -> 0.4591 (t3, -0.0030 vs t2, -0.0048 vs lsbs3)",
+     "kind_class_error": "0.3368 (lsbs3) -> 0.3347 (t2) -> 0.3324 (t3, -0.0023 vs t2, -0.0044 vs lsbs3)",
+     "pc_class_error": "0.5372 (lsbs3) -> 0.5349 (t2) -> 0.5322 (t3, -0.0027 vs t2, -0.0050 vs lsbs3)",
+     "loop_cta_barrier_gap": "-0.01259 (lsbs3) -> -0.01231 (t2) -> -0.01163 (t3, abs 0.01708 -> 0.01667)",
+     "cycle_mape_secondary": "8.51% (closer 285 farther 148 vs t2; closer 327 farther 168 vs lsbs3)"
+    },
+    "b300": {
+     "attribution_error": "0.2115 (lsbs3) -> 0.2072 (t2) -> 0.2042 (t3, -0.0030 vs t2, -0.0073 vs lsbs3)",
+     "site_residency_error": "0.2091 (lsbs3) -> 0.2075 (t2) -> 0.2030 (t3, -0.0045 vs t2, -0.0061 vs lsbs3)",
+     "pc_residency_error": "0.5003 (lsbs3) -> 0.4968 (t2) -> 0.4927 (t3, -0.0042 vs t2, -0.0077 vs lsbs3)",
+     "kind_class_error": "0.3455 (lsbs3) -> 0.3407 (t2) -> 0.3356 (t3, -0.0050 vs t2, -0.0099 vs lsbs3)",
+     "pc_class_error": "0.5675 (lsbs3) -> 0.5622 (t2) -> 0.5577 (t3, -0.0045 vs t2, -0.0098 vs lsbs3)",
+     "loop_cta_barrier_gap": "-0.01700 (lsbs3) -> -0.01727 (t2) -> -0.01517 (t3, abs 0.02117 -> 0.01922)",
+     "cycle_mape_secondary": "8.69% (closer 326 farther 103 vs t2; closer 356 farther 138 vs lsbs3)"
+    },
+    "spotlight_kernels": {
+     "BW CUF-DSL-DENSE-PERSIST-C04": "BAR 0x2280/2470/2670/2870 6.5 -> 25.2-27.4 (HW 62.0-75.5); attr 0.4392 -> 0.3942, pc_cls 0.7176 -> 0.6786",
+     "BW FIF-BMM-FP8-2C-C10": "BAR 0x2510..2de0 6.5 -> 21.4-26.7 (HW 44.0-57.3), STS ssb 1.5 -> 0.0; pc_res 0.5299 -> 0.4446, pc_cls 0.5550 -> 0.4656",
+     "BW TRF-GLUON07-PERSISTENT-R05": "BAR 0x0d30 7.0 -> 21.5 (HW 22.8), 0x2640 7.0 -> 21.8 (HW 30.8); pc_cls 0.2483 -> 0.2380",
+     "HP triton_matmul_fp8_23": "BAR 0x1ac0 7.0 -> 100.0 (HW 198.5), unit:fence_view_async_sm 11.7 -> 0.0; pc_cls 0.8899 -> 0.8870"
+    }
+   }
+  }
+ ]
+}

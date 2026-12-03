@@ -423,6 +423,17 @@ def test_src_flags_slots() -> None:
                     ["R16"], ["R68", "R75", "R16"])
     b._static_by_pc.update({144: p6, 160: i6})
     assert b._src_flags(i6) == (3, 0, 2)
+    # IMAD.WIDE / IMAD.HI: the addend (third source slot) is a pair
+    i7 = _mk_static(176, "IMAD.WIDE.U32", ["R10", "R3", "0x10", "R10"],
+                    ["R10"], ["R3", "R10"])
+    i8 = _mk_static(192, "IMAD.HI.U32", ["R12", "R3", "R35", "R12"],
+                    ["R12"], ["R3", "R35", "R12"])
+    i9 = _mk_static(208, "IMAD", ["R12", "R3", "R35", "R12"],
+                    ["R12"], ["R3", "R35", "R12"])
+    b._static_by_pc.update({176: i7, 192: i8, 208: i9})
+    assert b._src_flags(i7) == (0, 2)
+    assert b._src_flags(i8) == (0, 0, 2)
+    assert b._src_flags(i9) == (0, 0, 0)
     # mismatch fallback: operands don't line up with source_registers
     i5 = _mk_static(128, "FFMA", ["R10", "R10", "R2"],
                     ["R10"], ["R10", "R2", "R3"])

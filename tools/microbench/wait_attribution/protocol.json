@@ -1,0 +1,44 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "wait_attribution",
+ "version": 1,
+ "frozen_before_gpu": true,
+ "date": "2026-12-02",
+ "mechanisms": [
+  "cta_barrier vs control_floor wait split",
+  "instruction.fetch preemption vs control_floor/control:branch",
+  "B300 tcgen05.alloc / SM100-SM103 prologue (BPT/REDUX/ELECT) wait & selected offset",
+  "collector=5 sequential ALU stall>=2 multi-warp behavior on B300"
+ ],
+ "devices": {
+  "b300": "sm_103a pod (queue + B300, compat image)"
+ },
+ "why": "Topic 5 diagnostic on 500+500 full-GPU cases shows H100 wait is balanced (med sim/hw=0.9868, bias +0.00033/-0.00092) while B300 has med sim/hw=0.8350 (-1.04% loop / -0.88% outside), decomposing into: (A) BAR.SYNC stall>1 swallowed by cta_barrier on both H100 & B300; (B) step_smsp() calling fetch_.ready() at issue+1 and overwriting control_floor & control:branch on cold targets/line crossings; (C) exact 100%/0% binary split on B300 between 83 non-BPT/REDUX/ELECT kernels (med sim/hw=0.9869, d_sel=+0.00, s0_w=0) and 417 BPT/REDUX/ELECT (tcgen05/TMEM) kernels (med sim/hw=0.8039, med d_sel=+38.74 insts/warp, s0_w>0, med extra_w=+328.4 cyc/warp); (D) potential collector=5 stall stretch on multi-warp ALU.",
+ "questions": {
+  "Q1_bar_stall": "Does BAR.SYNC / BAR.SYNC.DEFER_BLOCKING with stall=s (s>1) book (s-1) cycles of wait at BAR_pc+16 in hardware, bounded by max(release, s) rather than additive, and how does barrier placement differ when DEFER_BLOCKING emits?",
+  "Q2_fetch_vs_control_floor": "When a sequential instruction before a cold 256B I-cache line boundary (off%256==0xf0 -> 0x00) carries stall=12 vs stall=1, does hardware book (stall-1)=11 cycles of wait before remaining no_instruction, or does no_instruction swallow wait?",
+  "Q3_tmem_hidden_prologue": "Starting from an identical minimal kernel compiled to cubin, does adding tcgen05.alloc/relinquish/dealloc (both sm_100a and sm_103a) trigger BPT.TRAP/REDUX/ELECT injection or runtime prologue execution causing hw_sel - sim_sel > 0, s0_w > 0, and extra_w = w_cnt - w_raw_sel > 0, while plain sm_103a keeps s0_w == 0 and hw_sel == sim_sel?",
+  "Q4_clean_seq_collector5": "In a clean ALU loop with stall=5 across 1 warp/SMSP vs 4 warps/SMSP on B300, does real hardware match sim_wait = (stall-1)*n or exhibit additional stretch?"
+ },
+ "cells": {
+  "count": 14,
+  "probes": 9,
+  "groups": {
+   "A": "a.bar.s1.w1, a.bar.s12.w1, a.bar.s1.skew, a.bar.s12.skew (4 cells)",
+   "B": "b.seq.cold.s1, b.seq.cold.s12 (2 cells)",
+   "C": "c.plain.sm103a.g1, c.plain.sm103a.g148, c.tmem.sm103a.g1, c.tmem.sm103a.g148, c.tmem.sm103a.cl1 (5 runnable sm_103a cells; wa_c_tmem_sm100a cubin kept in build.sh for ELF/SASS EIATTR parity check)",
+   "D": "d.seq.s1.w16, d.seq.s5.w1, d.seq.s5.w16 (3 cells)"
+  }
+ },
+ "gates": {
+  "build": "All PTX probes pass ptxas -O3 + patch_stall + nvdisasm verification; Group C CUDA cubins compile cleanly with -gencode compute_103a/sm_103a and compute_100a/sm_100a and cuobjdump ELF+SASS saved.",
+  "values": "14/14 runnable sm_103a direct launch 0 & 2 succeed without errors or hang (c.tmem.sm100a expectedly rejects cuModuleLoadData CUDA_ERROR_NO_BINARY_FOR_GPU on sm_103a GPU and is excluded from runnable suite rows).",
+  "ncu": "14/14 capture + reference-a + post-fix replay (sim-wait2) + compare + derive.py complete."
+ },
+ "findings": {
+  "A_bar_stall_split": "Silicon BAR.SYNC.DEFER_BLOCKING with stall=12 vs stall=1 adds +2876.7 wait cycles (expected 256*11=2816) at BAR_pc+16 (+0x2d0) on single-warp and +2224.4 (200*11=2200) on 4-warp skewed CTA while leaving total cycles flat. Fixed stall_flush() bar_stall_split -> sim +0x2d0 matches 2816.0 and total wait matches hw_cnt 9534.0 (+0.0).",
+  "B_fetch_vs_control_floor": "Silicon cold 256B sequential crossings patched stall=1->12 add exact +2827.0 wait cycles (257*11) at @0x00 before remaining no_instruction. Fixed step_smsp() to check control_floor before fetch preemption without altering fetch arrival timing -> sim total wait 4927.0 (+0.0), @0x00 wait 2805.0 vs hw 2863.8, and s6-fetch-jump improves on both B300 (attr 0.2775->0.2525) and H100 (attr 0.2510->0.2432).",
+  "C_tmem_entry_fragment": "Adding tcgen05.alloc/relinquish/dealloc injects EIATTR_AT_ENTRY_FRAGMENTS: AT_ENTRY_FRAGMENT_TMEM_CTA1_V2 (confirmed identically in sm_100a and sm_103a ELF dumps), adding +42.25 selected/warp and +400.0 wait/warp at PC=0x0 after 5A/5B (3338.25 vs 2938.25) across g1/g148/cl1. Installed head_unsampled_wait() in hardware.py plus measured Blackwell leaf kernel.lifecycle.entry_fragment_wait_cycles=400.0 (schema 25 field 6) -> c.plain 2873.0 (+0.0) and c.tmem.{g1,g148,cl1} 3338.2 (+0.0).",
+  "D_collector5_multiwarp": "Silicon d.seq.s5.w1 (5425.0) vs w16 (5427.8) shows zero multi-warp ALU wait stretch on B300."
+ }
+}

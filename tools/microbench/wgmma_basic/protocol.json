@@ -1,0 +1,139 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "wgmma_basic",
+ "version": 1,
+ "frozen_before_gpu": true,
+ "date": "2026-11-26",
+ "devices": [
+  "h100"
+ ],
+ "kind": "survey (H100 sm_90a warpgroup MMA): HGMMA / QGMMA issue-side mio_throttle & dispatch_stall, gmma counter semantics vs per-pc samples, BAR.SYNC.DEFER_BLOCKING placement around WARPGROUP.ARRIVE / HGMMA, warpgroup member skew (wgmma_rendezvous), and QGMMA / HGMMA accumulator handoff placement. Nothing is installed by this protocol.",
+ "mechanisms": [
+  "hopper.wgmma (wgmma_ready / wgmma_issue / warpgroup_wait_ready / handoff_ready in cpp/arch/hopper/wgmma.cpp)",
+  "hopper.wgmma.register_file_issue_steal (pending_commit_groups_limit / issue_steal)",
+  "hopper.wgmma.accumulator_handoff.consumer & hopper.wgmma.fp8_fmnmx_handoff.consumer",
+  "synchronization.cta.release (BAR.SYNC.DEFER_BLOCKING pass rule B in cpp/core/simulator.cpp)",
+  "stall class mapping & gmma comparison accounting (configs/stall/class_mapping.json, python/cyclescope/stall/)"
+ ],
+ "why": {
+  "full_gpu_rsq5": "In compare/rsq5/hp (500 H100 cases, build-4a9f3f33), `loop tensor` is the single largest contributor to both pc_residency_error (0.0985 of 0.5705 = 17.3 %) and pc_class_error (0.1221 of 0.6555 = 18.6 %).",
+  "1 (HGMMA mio_throttle vs WARPGROUP.DEPBAR barrier)": "kind_gaps.tsv (points of residency, hw vs sim): HGMMA mio_throttle 0.868 vs 0.000 (219 cases, up to 13.7 pts in cublas_bf16_skinny_02 / bigK_00); WARPGROUP.DEPBAR barrier 11.42 vs 13.40 (abs 3.41, up to +43.6 pts in cublas_bf16_bigK_02). In cublas_bf16_bigK_00 (4 HGMMA.64x128x16 per commit group before WARPGROUP.DEPBAR.LE gsb0,0), hardware books 442-1250 cycles/warp of mio_throttle on each HGMMA and 6280 + 1812 on WARPGROUP.DEPBAR; replay books 0 mio_throttle on HGMMA and 25040 + 7258 on WARPGROUP.DEPBAR because pending_commit_groups_limit=6 only counts CLOSED commit groups.",
+  "2 (gmma counter vs unsampled)": "Hardware counter `gmma` is > 0 in 443 of 500 cases (mean share 1.65 %, P90 3.62 %, max 16.22 % in cublas_fp16_bigK_02), but ncu_source.csv per-pc samples for gmma are identically 0. Meanwhile class_mapping.json maps `^arch` (arch:wgmma_rendezvous, arch:wgmma_launch_admission, arch:accumulator_handoff) to `gmma` (HGMMA gmma +0.60, QGMMA gmma +0.23, FMNMX gmma +0.12 = +0.96 pts of guaranteed 100 % mismatch).",
+  "3 (WARPGROUP.ARRIVE vs HGMMA barrier)": "HGMMA barrier hw 0.585 vs sim 0.000 (85 cases) mirrors WARPGROUP.ARRIVE barrier hw 0.000 vs sim 0.537 (89 cases). In fa3_split_combine_09: 0x49d0 BAR.SYNC.DEFER_BLOCKING -> 0x49e0 WARPGROUP.ARRIVE (sim cta_barrier 21531, hw 0) -> 0x49f0 HGMMA (hw barrier 21116, sim 0). Rule B (stall_defer_target) stops on WARPGROUP.ARRIVE because its resource is issue_frontend_smsp.",
+  "4 (wgmma_rendezvous & accumulator_handoff)": "In deepgemm_mqa_logits_00, replay books 1737 cycles of arch:wgmma_rendezvous on QGMMA (hw 65 total) and 1972 cycles of arch:accumulator_handoff on FMNMX behind WARPGROUP.DEPBAR (hw 100 total), while hardware books 1706 cycles more barrier on WARPGROUP.DEPBAR itself.",
+  "5 (HGMMA rs dispatch_stall)": "HGMMA dispatch_stall hw 0.131 vs sim 0.019 (up to 3.05 pts in fa3_varlen_fwd_06 on HGMMA rs); read_stage_queue v1 left HGMMA behind HGMMA to stage 4 because it needs a 4-warp warpgroup."
+ },
+ "data_seen_before_freezing": [
+  "Full GPU compare/rsq5/hp/{summary.json,class_gaps.tsv,kind_gaps.tsv,site_gaps.tsv,site_pc.tsv,site_parts.tsv,reason_classes.tsv} and case JSONs / ledgers / capture SASS for cublas_bf16_bigK_00, fa3_split_combine_09, fa3_varlen_fwd_06, deepgemm_bf16_dense_06, deepgemm_mqa_logits_00.",
+  "Engine & tree source: cpp/arch/hopper/{wgmma,module}.cpp, cpp/core/simulator.cpp (stall_defer_target), configs/stall/class_mapping.json, configs/mechanism_tree/hopper/mechanisms/hopper.wgmma.*.json, leaves/tensor.{pipe,completion}.json, tools/microbench/wgmma_overlap/protocol-v6.json.",
+  "No GPU run of any cell listed below."
+ ],
+ "questions_and_candidates": {
+  "Q1 (HGMMA issue-side mio_throttle)": {
+   "question": "When and why does an HGMMA instruction stall at issue with mio_throttle, what is the queue depth / service cadence, and is its scope per warpgroup or per SM?",
+   "candidates": {
+    "M0 (installed)": "Launch admission only counts CLOSED commit groups >= 6 (pending_commit_groups_limit=6); ops inside a single open commit group never stall at issue (0 mio_throttle in w.ss.g8 / g12).",
+    "M1 (pending-op queue)": "Admission limits pending ops (launched, not pipe-finished) to D regardless of commit-group boundaries; ops beyond D stall at HGMMA issue as mio_throttle, draining at 1 op per tensor pipe beat (64 cycles for n128, 32 for n64).",
+    "M2 (fixed issue cadence / MIO front-end)": "Every HGMMA after the first (or after a small buffer < 6) pays a fixed issue-rate / MIO-queue throttle independent of pipe beat (so n64 and n128 show the same per-op issue interval and gap16/gap48 differ from M1).",
+    "M3 (accumulator write hazard)": "mio_throttle on HGMMA occurs only when back-to-back HGMMAs target the same accumulator register set; alternating two independent accumulators (w.ss.n64.dual.g8) eliminates it."
+   },
+   "rejecting_cells": {
+    "M0": "w.ss.g8 and w.ss.g12 (1 commit group, 8 and 12 ops): M0 predicts 0 mio_throttle on every HGMMA pc; hardware showing mio_throttle rejects M0. Compare w.ss.g4/g8/g12 against w.ss.perop.g4/g8/g12 to test whether commit-group boundaries matter.",
+    "M1 vs M2": "w.ss.g1/g2/g4/g6/g8/g12 find the exact onset G where mio_throttle first appears; w.ss.n64.g8 (beat 32 vs n128 beat 64) tests whether steady-state mio_throttle scales with pipe beat; w.ss.gap16.g8 and w.ss.gap48.g8 separate queue depth from fixed cadence.",
+    "M3": "w.ss.n64.dual.g8 vs w.ss.n64.g8 (two disjoint accumulators vs one shared accumulator).",
+    "scope (warpgroup vs SM)": "w.ss.wg2.g4 and w.ss.wg2.g8 (2 warpgroups on one SM, each issuing 4 or 8 ops) vs 1-warpgroup w.ss.g4 and w.ss.g8."
+   }
+  },
+  "Q2 (gmma counter vs WARPGROUP.DEPBAR & per-pc samples)": {
+   "question": "What exact stall cycles does the H100 hardware counter `smsp__average_warp_latency_issue_stalled_gmma.ratio` count, do those cycles appear in ncu_source.csv under another class or not at all, and how do counter_sum vs clock_cycles vs per-pc samples balance?",
+   "candidates": {
+    "G1 (DEPBAR-linked)": "The gmma counter grows with WARPGROUP.DEPBAR wait cycles (and drops near 0 when HGMMA finishes before DEPBAR in w.ss.g1.nowait / w.ss.g4.nowait).",
+    "G2 (HGMMA-issue/execution-linked)": "The gmma counter is non-zero even when WARPGROUP.DEPBAR wait is 0 (w.ss.g1.nowait / w.ss.g4.nowait), tracking HGMMA issue/backpressure or execution cycles.",
+    "G3 (sample overlap vs omission)": "Compare (sum of all ncu counters incl. gmma) against (in-kernel clock residency per warp) and (sum of scaled per-pc samples excl. gmma): determine whether gmma is genuinely missing from per-pc samples (reducing sampled residency below clock residency) or folded into barrier/mio_throttle in the sampler."
+   },
+   "rejecting_cells": "w.ss.g1 vs w.ss.g1.nowait, w.ss.g4 vs w.ss.g4.nowait, w.ss.g8/g12, and w.ss.g2.wait1 (partial wait_group 1)."
+  },
+  "Q3 (BAR.SYNC.DEFER_BLOCKING around WARPGROUP.ARRIVE and HGMMA)": {
+   "question": "Does a warp with a pending BAR.SYNC.DEFER_BLOCKING pass WARPGROUP.ARRIVE and block on HGMMA, or block on WARPGROUP.ARRIVE?",
+   "candidates": {
+    "B0 (installed rule B)": "WARPGROUP.ARRIVE stops DEFER_BLOCKING; barrier wait is booked on WARPGROUP.ARRIVE.",
+    "B1": "WARPGROUP.ARRIVE passes DEFER_BLOCKING; HGMMA stops it and carries the barrier wait (and ALU instructions between WARPGROUP.ARRIVE and HGMMA also pass)."
+   },
+   "rejecting_cells": "w.defer.arrive, w.defer.alu2.arrive, w.defer.arrive.alu4 (warp 0 delayed ~200 cycles before BAR.SYNC.DEFER_BLOCKING so warps 1-3 wait unambiguously; SASS gate verifies BAR.SYNC.DEFER_BLOCKING is emitted)."
+  },
+  "Q4 (warpgroup member skew / wgmma_rendezvous & accumulator handoff)": {
+   "question": "When one warp of a warpgroup arrives ~200 cycles late to a wgmma, on which PC and in which stall class do the 3 early warps wait? And after WARPGROUP.DEPBAR.LE 0, does an FMNMX (after QGMMA) or FFMA (after HGMMA) reading the accumulator carry extra wait on the consumer PC or on WARPGROUP.DEPBAR?",
+   "candidates": {
+    "R0 (installed)": "Early warps wait at HGMMA / QGMMA (arch:wgmma_rendezvous -> gmma); consumer FMNMX / FFMA waits on consumer PC (arch:accumulator_handoff -> gmma).",
+    "R1 (rendezvous location/class)": "Early warps wait either at HGMMA/QGMMA in class barrier (or mio_throttle) or pass HGMMA and wait at WARPGROUP.DEPBAR in class barrier (settled directly by w.skew.ss and w.skew.qgmma).",
+    "R2 (handoff location/class)": "After WARPGROUP.DEPBAR.LE 0, consumer FMNMX/FFMA has no extra wait vs control (extra latency sits on WARPGROUP.DEPBAR as barrier), OR waits on the consumer PC in a hardware-sampled class (e.g. short_scoreboard / wait / barrier) rather than gmma."
+   },
+   "rejecting_cells": "w.skew.ss, w.skew.qgmma (no BAR.SYNC before wgmma; warp 0 delayed ~200 cycles; end-of-iter bar.sync resets skew); w.handoff.qgmma.acc vs w.handoff.qgmma.ctrl; w.handoff.hgmma.ffma vs w.handoff.hgmma.ctrl."
+  },
+  "Q5 (HGMMA rs mode & dispatch_stall)": {
+   "question": "Does HGMMA rs (A from GPRs) incur extra dispatch_stall / mio_throttle on HGMMA itself or on interleaved FFMA instructions compared to HGMMA ss, in 1-warpgroup and 2-warpgroup configurations?",
+   "candidates": {
+    "D0 (installed)": "HGMMA rs and ss have identical issue-side stall classes (only tensor.pipe beat and rs_extra_half_cycles steal floor on non-HGMMA instructions differ).",
+    "D1": "HGMMA rs reads GPRs through the operand collector / read stage and produces measurable dispatch_stall (and/or different mio_throttle) on HGMMA and interleaved FFMA pcs."
+   },
+   "rejecting_cells": "w.rs.g1, w.rs.g4, w.rs.g8, w.rs.wg2.g4, w.rs.fp.g4 compared directly against w.ss.g1, w.ss.g4, w.ss.g8, w.ss.wg2.g4."
+  }
+ },
+ "cells": {
+  "common": "H100 (sm_90a), grid = 132 (1 CTA/SM), N = 64 loop iterations, dynamic smem = 32768 B (1024-B aligned K-major no-swizzle descriptors da/db initialized before the loop to 1.0 in BF16=0x3f80 or FP8 E4M3=0x38, followed by bar.sync 0 + fence.proxy.async.shared::cta so every accumulator element adds exact K=16.0 or 32.0 per op and the output check word verifies exact op execution count). 1 warpgroup = 4 warps = 128 threads (1 warp per SMSP); 2 warpgroups = 8 warps = 256 threads (2 warps per SMSP). Every cell has a deterministic value check on launch 0 and 2, SASS loop gate, capture, 2 ncu reference passes (metrics.h100.txt + source-stalls at interval 0), and replay with installed build-4a9f3f33.",
+  "group_A (15 cells, HGMMA ss queue / cadence / hazard / scope)": [
+   "w.ss.g1 (1 wg, 1x m64n128k16 ss, 1 commit_group, wait_group 0)",
+   "w.ss.g2 (1 wg, 2x m64n128k16 ss, 1 commit_group, wait_group 0)",
+   "w.ss.g4 (1 wg, 4x m64n128k16 ss, 1 commit_group, wait_group 0)",
+   "w.ss.g6 (1 wg, 6x m64n128k16 ss, 1 commit_group, wait_group 0)",
+   "w.ss.g8 (1 wg, 8x m64n128k16 ss, 1 commit_group, wait_group 0)",
+   "w.ss.g12 (1 wg, 12x m64n128k16 ss, 1 commit_group, wait_group 0)",
+   "w.ss.perop.g4 (1 wg, 4x [m64n128k16 ss + commit_group], wait_group 0)",
+   "w.ss.perop.g8 (1 wg, 8x [m64n128k16 ss + commit_group], wait_group 0)",
+   "w.ss.perop.g12 (1 wg, 12x [m64n128k16 ss + commit_group], wait_group 0)",
+   "w.ss.n64.g8 (1 wg, 8x m64n64k16 ss, 1 commit_group, wait_group 0)",
+   "w.ss.n64.dual.g8 (1 wg, 8x m64n64k16 ss alternating two disjoint accumulators, 1 commit_group, wait_group 0)",
+   "w.ss.gap16.g8 (1 wg, 8x m64n128k16 ss with 16 independent IADD3/NOP gap cycles between ops, 1 commit_group, wait_group 0)",
+   "w.ss.gap48.g8 (1 wg, 8x m64n128k16 ss with 48 gap cycles between ops, 1 commit_group, wait_group 0)",
+   "w.ss.wg2.g4 (2 wg = 8 warps, each wg 4x m64n128k16 ss, 1 commit_group, wait_group 0)",
+   "w.ss.wg2.g8 (2 wg = 8 warps, each wg 8x m64n128k16 ss, 1 commit_group, wait_group 0)"
+  ],
+  "group_B (3 cells, gmma counter & partial wait_group)": [
+   "w.ss.g1.nowait (1 wg, 1x m64n128k16 ss + ~160-cycle delay loop before wait_group 0 so DEPBAR wait = 0)",
+   "w.ss.g4.nowait (1 wg, 4x m64n128k16 ss + ~360-cycle delay loop before wait_group 0 so DEPBAR wait = 0)",
+   "w.ss.g2.wait1 (1 wg, op1+commit, op2+commit, wait_group 1, op3+commit, wait_group 0)"
+  ],
+  "group_C (3 cells, BAR.SYNC.DEFER_BLOCKING around WARPGROUP.ARRIVE / HGMMA)": [
+   "w.defer.arrive (1 wg, warp 0 delayed ~200 cyc -> bar.sync 0 -> wgmma.fence -> 1x HGMMA.64x128x16 ss -> commit -> wait 0)",
+   "w.defer.alu2.arrive (same + 2 independent IADD3 between bar.sync 0 and wgmma.fence)",
+   "w.defer.arrive.alu4 (same + 4 independent IADD3 between wgmma.fence and HGMMA)"
+  ],
+  "group_D (6 cells, warpgroup skew & accumulator handoff)": [
+   "w.skew.ss (1 wg, warp 0 delayed ~200 cyc before wgmma.fence -> 1x HGMMA.64x128x16 ss -> commit -> wait 0 -> bar.sync 0)",
+   "w.skew.qgmma (1 wg, warp 0 delayed ~200 cyc before wgmma.fence -> 1x QGMMA.64x128x32 e4m3 ss -> commit -> wait 0 -> bar.sync 0)",
+   "w.handoff.qgmma.acc (1 wg, 2x QGMMA.64x128x32 e4m3 ss -> commit -> wait 0 -> max.NaN.f32 reading d[0])",
+   "w.handoff.qgmma.ctrl (same as w.handoff.qgmma.acc, max.NaN.f32 reads pinned non-acc register)",
+   "w.handoff.hgmma.ffma (1 wg, 1x HGMMA.64x128x16 ss -> commit -> wait 0 -> fma.rn.f32 reading d[0])",
+   "w.handoff.hgmma.ctrl (same as w.handoff.hgmma.ffma, fma.rn.f32 reads pinned non-acc register)"
+  ],
+  "group_E (5 cells, HGMMA rs & dispatch_stall)": [
+   "w.rs.g1 (1 wg, 1x HGMMA.64x128x16 rs, 1 commit_group, wait_group 0)",
+   "w.rs.g4 (1 wg, 4x HGMMA.64x128x16 rs, 1 commit_group, wait_group 0)",
+   "w.rs.g8 (1 wg, 8x HGMMA.64x128x16 rs, 1 commit_group, wait_group 0)",
+   "w.rs.wg2.g4 (2 wg = 8 warps, each wg 4x HGMMA.64x128x16 rs, 1 commit_group, wait_group 0)",
+   "w.rs.fp.g4 (1 wg, 4x HGMMA.64x128x16 rs with 4 independent FFMA between ops, 1 commit_group, wait_group 0)"
+  ]
+ },
+ "readings": "For every cell: (1) direct in-kernel clock cycles per iteration (mean/median across SMs, per-warp for skew/defer cells) and value-check status; (2) ncu_metrics.csv stall counters (including gmma, barrier, mio_throttle, dispatch_stall, not_selected, wait, selected) and their sum vs in-kernel clock residency; (3) per-pc stall breakdown (pass a, pass b, and build-4a9f3f33 replay) per execution of every loop PC using tools/microbench/wgmma_basic/read_cells.py and scoreboard.py (loops scope).",
+ "not_allowed": "No install from this protocol. No change of questions, candidates or cell definitions after GPU data are read; any probe that fails to lower as intended in local ptxas/nvdisasm is noted in an addendum BEFORE any GPU run.",
+ "addenda": [
+  {
+   "when": "2026-11-26, before any GPU run: local ptxas 13.2 / nvdisasm SASS verification (32/32 GATE_OK + SASS_OK, 0 LDL/STL spills, wgmma_basic_build_RC=0)",
+   "text": "Exact ptxas 13.2 lowering notes recorded before GPU launch: (1) All 32 cells use passthrough cubins with opaque loop step (%one = min(%n, 1)) so every loop runs 1 iteration per pass with no unrolling. (2) w.ss.gap16.g8 and w.ss.gap48.g8 weave a purely uniform add/xor chain (derived from %n) into db offset ((u & 7) << 4) with ZERO MIO instructions (no S2UR/R2UR/LDC) so the gap stays between consecutive HGMMAs; actual gap cycles per pair will be read directly from clocks and per-pc samples. (3) w.handoff.{qgmma,hgmma}.ctrl seed their non-accumulator operand from a post-DEPBAR S2UR clock read + I2FP so ptxas cannot hoist FMNMX / FFMA above WARPGROUP.DEPBAR; w.handoff.{qgmma,hgmma}.acc place FMNMX.NAN / FFMA immediately behind WARPGROUP.DEPBAR reading R24 (%d0). (4) All three Group C cells lower bar.sync 0 directly to BAR.SYNC.DEFER_BLOCKING 0x0 with zero UMOV/LDC/S2UR between BAR.SYNC.DEFER_BLOCKING and HGMMA; w.defer.alu2.arrive has 4 vector ALU ops + counter ops before WARPGROUP.ARRIVE and w.defer.arrive.alu4 has 8 vector ALU ops + counter ops before WARPGROUP.ARRIVE (ptxas places them ahead of WARPGROUP.ARRIVE; kept passthrough). (5) Group E rs cells emit IMAD.MOV.U32 0x3f803f80 setup for A register quads ahead of WARPGROUP.ARRIVE (same compiler form as tensor_pipe rs probes)."
+  },
+  {
+   "when": "2026-11-26, readings of all 32 H100 cells (commit 593990eb, clone <repo>, job s4-hp-wgmma2-h100, wgmma_basic_RC=0; root stall-attribution/wgmma_basic-r2/h100: 32/32 direct ok & wrong_threads=0, 32/32 capture, 32/32 reference-a/b, 32/32 replay with build-4a9f3f33). First run s4-hp-wgmma1-h100 (root wgmma_basic/h100) had a PTX prologue bug (cvta.shared.u64 + uninitialized %nn before %hi2) causing CUDA_ERROR_ILLEGAL_ADDRESS on 30/32 cells; fixed in 593990eb, nothing from r1 is used. Nothing installed.",
+   "text": "Q1 (HGMMA issue-side mio_throttle & commit-group admission): TWO DISTINCT LIMITS FOUND. (a) MIO / WGMMA command queue (mio_throttle, applies in BOTH single-group and per-op commit): M0 and M3 are REFUTED. Single warpgroup m64n128k16 ss (beat 64): w.ss.g1..g6 have mio=0.0; w.ss.g8 has op 7 mio=1.0 (5 cyc) and op 8 mio=15.0 (19 cyc); w.ss.g12 has op 7 mio=1.0 and ops 8-12 mio=15.0 each (19.0 cyc/op, total mio=76.0, DEPBAR=688.5 vs sim 756.4). m64n64k16 ss (beat 32): w.ss.n64.g8 has op 7 mio=0.9 and op 8 mio=7.1 (10.8 cyc); w.ss.n64.dual.g8 (two disjoint accumulators) is identical (0.9 / 6.9 -> M3 refuted). m64n128k16 rs: w.rs.g8 has ops 1-7 mio=0.0 and op 8 mio=13.5 (17.4 cyc). w.ss.gap16.g8 (actual uniform gap ~35 cyc > 19) and w.ss.gap48.g8 have mio=0.0. Scope is PER-SM (shared across warpgroups): w.ss.wg2.g4 (2 wg x 4 ops = 8 ops on SM) already has mio=4.4 on op 4 (total mio=5.2); w.ss.wg2.g8 (2 wg x 8 ops = 16 ops on SM) has mio=12-24 on ALL 8 ops (total mio=128.1/warp, DEPBAR 843.7 vs sim 966.2). Drain-rate scaling across n32/n64/n128/n192/n256 and QGMMA will be measured in protocol-v2. (b) Commit-group admission (per-op commit only): in w.ss.perop.g8 and w.ss.perop.g12, ops 1-7 issue without commit-group wait (op 7=4.8 cyc, misc=0; current engine limit=6 wrongly blocks op 7 for 39.7 cyc), op 8 blocks for 81.2 cyc (misc 61.8 + mio 15.0 + wait 3.2 + sel 1.1 = waits until op 1 COMPLETES at t=64+42=106, 106-25=81!), ops 9-12 block 64.0 cyc each (misc 48.5 + mio 11.5 + wait 3.0 + sel 1.0), and DEPBAR stays constant at 447.8 cyc (= 7 x 64) for both g8 and g12. Thus hardware pending_commit_groups_limit is 7 (not 6), a group frees on op COMPLETION (not pipe end), and the stall class is misc + mio_throttle (NOT gmma, which stays 3.0). Q2 (gmma counter semantics): PROVEN = wgmma_rendezvous ONLY. In w.skew.ss and w.skew.qgmma (warp 0 delayed before wgmma.fence), hardware counter gmma = 525.0 cyc/warp/iter while sim arch:wgmma_rendezvous = 523.1 / 523.2 (0.35% match!), and ncu_source.csv emits 0 gmma samples (sampled loop total ~350 vs clock 882.1 -> gmma cycles are genuinely omitted from per-pc samples, not folded into barrier/wait). In EVERY un-skewed cell (DEPBAR 0 to 844, mio 0 to 128, misc 0 to 256), gmma counter stays 1.0-3.1 cyc/iter. Q3 (BAR.SYNC.DEFER_BLOCKING around WARPGROUP.ARRIVE): B0 REFUTED 3/3, B1 PROVEN 3/3. In w.defer.arrive, w.defer.alu2.arrive, w.defer.arrive.alu4, hardware books 0 barrier on WARPGROUP.ARRIVE (0.8-1.1 selected) and 524.1-538.9 barrier on HGMMA; replay puts 537.8 cta_barrier on WARPGROUP.ARRIVE (pcc=1.24). Q4 (rendezvous & accumulator handoff): (a) wgmma_rendezvous is confirmed real (see Q2). (b) hopper.wgmma.fp8_fmnmx_handoff.consumer (legacy constant 112 cyc) is REFUTED: in w.handoff.qgmma.acc (QGMMA x2 -> DEPBAR 0 -> FMNMX reading R24), hardware FMNMX takes 2.0 cyc (0 handoff wait, loop 196.1 cyc), identical to w.handoff.qgmma.ctrl (FMNMX 2.2 cyc), whereas replay books 110.0 cyc of arch:accumulator_handoff (loop 305.4, pcc=0.596). w.handoff.hgmma.ffma confirms 0 handoff wait on FFMA (1.7 vs sim 2.0). Q5 (HGMMA rs & dispatch_stall): w.rs.g1/g4/g8 show dispatch_stall=0.0; w.rs.wg2.g4 shows 3.3 cyc/iter (~0.8 on ISETP and HGMMA). Observed side fact in w.rs.fp.g4: 4 independent FFMA with .reuse behind HGMMA rs issue at 1.0 cyc each on hardware, while installed register_file_issue_steal.reuse_flag_floor_cycles=4 stalls them to 4.0 cyc each."
+  }
+ ]
+}

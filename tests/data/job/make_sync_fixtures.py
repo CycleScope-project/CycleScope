@@ -346,7 +346,7 @@ def _mem_leaf(s):
     s.uses.append((node, 5, b"\0" * 3, 0, 3, 0xFFFFFFFF, 0, 0))
 
 
-def _a28(mode: str) -> bytes:
+def _a28(mode: str, lane_mask: int = 0) -> bytes:
     """far-side ports never floor the read barrier: 8 global requests,
     each scoreboard_read=1, then a wait_mask=0x02 FILL, with the
     memory leaf carrying an L2 port (128 B/cycle -> 4 cycles per
@@ -354,9 +354,10 @@ def _a28(mode: str) -> bytes:
     misses per load queue on the L2 port, yet the barrier frees at
     issue -> FILL = last + 1 (before 2026-11-08 the L2-port start held
     it to ~7x4 after the first).  a28b ("merged"): one repeated sector
-    -> merged followers, FILL = last + 1.  a28c ("store"): 16-sector
-    STGs through the store-L2 port (32 B/cycle -> 16 cycles each, so
-    the port queue reaches ~100 cycles) -> FILL = last + 1 too."""
+    -> merged followers, FILL = last + 1.  a28c ("store", lane_mask=0):
+    non-lane STGs (TMA/bulk) release at issue -> FILL = last + 1.
+    s3_lane_stg_rbar ("store", lane_mask=0xFFFFFFFF): synchronous lane STGs
+    hold read_barrier until SM store acceptance -> FILL waits ~100 cyc."""
     s = Seg(1, 1)
     _mem_leaf(s)
     if mode == "store":
@@ -372,9 +373,11 @@ def _a28(mode: str) -> bytes:
                        0, 0, 0, 0, 0))
         for j in range(nsec):
             s.msec.append((0x10000 if mode == "merged"
-                           else i * 0x800 + j * 128, 0xFFFFFFFF, 0))
+                           else i * 0x800 + j * 128, 0xFFFFFFFF, lane_mask))
         s.instance(req, None, macc)
     s.instance(wt)
+    if lane_mask != 0:
+        _pl_code(s)
     s.warps.append((0, 0, 0, 0, first, 9))
     s.cta(0, 0, 0, 1, 0)
     return container(s.build())
@@ -390,6 +393,10 @@ def a28b_read_barrier_merged() -> bytes:
 
 def a28c_read_barrier_store() -> bytes:
     return _a28("store")
+
+
+def s3_lane_stg_rbar() -> bytes:
+    return _a28("store", lane_mask=0xFFFFFFFF)
 
 
 def _m_l1_port(l1_bpc: float) -> bytes:
@@ -713,6 +720,329 @@ def sl_waits() -> bytes:
     return container(s.build())
 
 
+def wp_unit_barrier() -> bytes:
+    """wait_priority P1 / P2: warp 0's MUFU waits for a load's write
+    barrier (300 cycles) while warp 1 (same SMSP) keeps the MUFU unit
+    busy for about 480 cycles: until the barrier frees the ledger books
+    barrier:LDG at the MUFU, behind it unit:xu_smsp."""
+    s = Seg(1, 2)
+    node = s.leaf_node(3, {13: 300.0, 17: 300.0})
+    s.uses.append((node, 5, b"\0" * 3, 0, 3, 0xFFFFFFFF, 0, 0))
+    node = s.leaf_node(2, {0: 0.0, 1: 1.0, 2: 0.0, 3: 8.0})
+    s.uses.append((node, 4, b"\0" * 3, 4, 2, 0xF, 0, 0))
+    ldg = s.template("LDG", dst=[1], scoreboard_write=1)
+    nop = s.template("NOP", control=1)
+    xw = s.template("MUFU", svc={1: 18.0, 7: 8.0, 10: 4.0},
+                    src=[1], scoreboard_wait_mask=0x2)
+    xu = s.template("MUFU", svc={1: 18.0, 7: 8.0, 10: 4.0})
+    s.macc.append((0, 1, 0x0, 0, 0, 0, 0, 0))
+    s.msec.append((0x4000, 0xFFFFFFFF, 0xFFFFFFFF))
+    first = len(s.inst)
+    s.instance(ldg, None, 0)
+    s.instance(nop)
+    s.instance(xw)
+    s.warps.append((0, 0, 0, 0, first, 3))
+    s.warp(0, 1, 4, [(xu, None)] * 60)
+    for i in range(len(s.inst)):
+        s.code.append((i, 0, 0x1000 + 16 * i))
+    s.cta(0, 0, 0, 2, 0)
+    return container(s.build())
+
+
+def _opp(body, warps=1, control=1, collector=3.0) -> bytes:
+    """operand_ports fixtures: bank ports (collector 3), one read per
+    port per cycle, read latency 5, queue of 6 entries."""
+    s = Seg(1, warps)
+    s.operand_read(reads_per_cycle=1.0, collector=collector,
+                   read_latency=5.0, queue_entries=6.0)
+    svc = {1: 4.0, 2: 4.0, 7: 1.0}
+    tm = {}
+    for name, src in body["templates"].items():
+        tm[name] = s.template("FFMA", control=control, svc=svc, src=src,
+                              dst=[21])
+    seq = [(tm[n], None) for n in body["seq"]]
+    for i in range(warps):
+        s.warp(0, i, 0, seq)
+    s.cta(0, 0, 0, warps, 0)
+    return container(s.build())
+
+
+def opp_a_even8() -> bytes:
+    """one warp, eight instructions with two even sources: issues at
+    0-5, 7, 9"""
+    return _opp({"templates": {"e": [10, 12]}, "seq": ["e"] * 8})
+
+
+def opp_b_alt() -> bytes:
+    """two-even / two-odd alternating, sixteen instructions"""
+    return _opp({"templates": {"e": [10, 12], "o": [11, 13]},
+                 "seq": ["e", "o"] * 8})
+
+
+def opp_c_pair() -> bytes:
+    """a 64-bit pair source reads one register per bank: one cycle"""
+    return _opp({"templates": {"p": [(10, 2)]}, "seq": ["p"] * 8})
+
+
+def opp_d_served() -> bytes:
+    """reuse-served sources take no port (first instruction reads)"""
+    return _opp({"templates": {"e": [10, 12],
+                               "r": [(10, 1), (12, 1)]},
+                 "seq": ["e"] + ["r"] * 7})
+
+
+def opp_e_two_warps() -> bytes:
+    """two warps interleaving at stall 2: service in issue order"""
+    return _opp({"templates": {"e": [10, 12]}, "seq": ["e"] * 4},
+                warps=2, control=2)
+
+
+def _opq(templates, seq, warps=1) -> bytes:
+    """operand_ports v2 fixtures (collector 4): templates name ->
+    (src, dst, control); read latency 5, queue of 6 entries."""
+    s = Seg(1, warps)
+    s.operand_read(reads_per_cycle=1.0, collector=4.0,
+                   read_latency=5.0, queue_entries=6.0)
+    svc = {1: 4.0, 2: 4.0, 7: 1.0}
+    tm = {n: s.template("FFMA", control=c, svc=svc, src=src, dst=dst)
+          for n, (src, dst, c) in templates.items()}
+    body = [(tm[n], None) for n in seq]
+    for i in range(warps):
+        s.warp(0, i, 0, body)
+    s.cta(0, 0, 0, warps, 0)
+    return container(s.build())
+
+
+_EV = ([10, 12], [21], 1)
+
+
+def opq_a_even8() -> bytes:
+    return _opq({"e": _EV}, ["e"] * 8)
+
+
+def opq_b_alt() -> bytes:
+    return _opq({"e": _EV, "o": ([11, 13], [21], 1)}, ["e", "o"] * 8)
+
+
+def opq_c_pair() -> bytes:
+    return _opq({"p": ([(10, 2)], [21], 1)}, ["p"] * 8)
+
+
+def opq_d_served() -> bytes:
+    return _opq({"e": _EV, "r": ([(10, 1), (12, 1)], [21], 1)},
+                ["e"] + ["r"] * 7)
+
+
+def opq_e_two_warps() -> bytes:
+    return _opq({"e": ([10, 12], [21], 2)}, ["e"] * 4, warps=2)
+
+
+def opq_f_chain() -> bytes:
+    return _opq({"c": ([10, 12, 14], [10], 4)}, ["c"] * 6, warps=2)
+
+
+def opq_g_stall() -> bytes:
+    return _opq({"e": _EV, "n": ([], [21], 4)}, ["e"] * 16 + ["n"] * 2)
+
+
+def opq_i_mixed() -> bytes:
+    return _opq({"m": ([10, 12, 11], [21], 1), "n": ([], [21], 4)},
+                ["m"] * 16 + ["n"] * 2)
+
+
+def _ops(templates, seq, warps=1) -> bytes:
+    """read_stage_queue v2 fixtures (collector 5, the pipe in front of
+    the read stage does not compress): templates name -> (src, dst,
+    control[, unit]); unit = True puts the instruction on an SMSP unit
+    with start interval 2 whose pair-destination instructions are two
+    stage micro-ops.  Read latency 5."""
+    s = Seg(1, warps)
+    s.operand_read(reads_per_cycle=1.0, collector=5.0,
+                   read_latency=5.0, queue_entries=6.0)
+    # RESOURCE row: resource 3 (fmaheavy_smsp), smsp scope, interval 2
+    node = s.leaf_node(2, {0: 0.0, 1: 1.0, 2: 0.0, 3: 2.0})
+    s.uses.append((node, 4, b"\0" * 3, 3, 2, 0xF, 0, 0))
+    svc = {1: 4.0, 2: 4.0, 7: 1.0}
+    usvc = {1: 4.0, 2: 4.0, 7: 2.0, 10: 3.0, 18: 2.0}
+    tm = {}
+    for n, row in templates.items():
+        src, dst, c = row[:3]
+        unit = len(row) > 3 and row[3]
+        tm[n] = s.template("IMAD" if unit else "FFMA", control=c,
+                           svc=usvc if unit else svc, src=src, dst=dst)
+    body = [(tm[n], None) for n in seq]
+    for i in range(warps):
+        s.warp(0, i, 0, body)
+    s.cta(0, 0, 0, warps, 0)
+    return container(s.build())
+
+
+_M3 = ([11, 13, 15], [21], 1)
+_NP = ([], [21], 1)
+_N4 = ([], [21], 4)
+# IMAD.WIDE in place: multiplicand R11, addend pair R10/R11, pair
+# destination; the form with a register multiplier and its own pair
+_WD = ([11, (10, 2)], [(20, 2)], 1, True)
+_WR = ([11, 13, (14, 2)], [(20, 2)], 1, True)
+
+
+def ops_a_even8() -> bytes:
+    return _ops({"e": _EV}, ["e"] * 8)
+
+
+def ops_b_alt() -> bytes:
+    return _ops({"e": _EV, "o": ([11, 13], [21], 1)}, ["e", "o"] * 8)
+
+
+def ops_e_two_then_nop() -> bytes:
+    """two three-read instructions, then stall-1 instructions without
+    reads: the second waits at the stage in cycles 6 and 7 and nothing
+    is issued then"""
+    return _ops({"m": _M3, "n": _NP}, ["m"] * 2 + ["n"] * 6)
+
+
+def ops_f_gap() -> bytes:
+    """three-read instructions with one without reads between them"""
+    return _ops({"m": _M3, "n": _NP}, ["m", "n"] * 4 + ["n"] * 4)
+
+
+def ops_g_stall() -> bytes:
+    """a run of eight three-read instructions, then stall-4 ones: the
+    stall count does not run in the stalled cycles"""
+    return _ops({"m": _M3, "n": _NP, "s": _N4},
+                ["m"] * 8 + ["s"] * 2 + ["n"])
+
+
+def ops_h_wide1() -> bytes:
+    """one two-micro-op instruction: the second micro-op waits two
+    cycles behind the first (cycles 5 and 6 stalled)"""
+    return _ops({"w": _WD, "n": _NP}, ["w"] + ["n"] * 8)
+
+
+def ops_h_wide5() -> bytes:
+    return _ops({"w": _WD, "n": _NP, "s": _N4},
+                ["w"] * 5 + ["s"] * 2 + ["n"])
+
+
+def ops_h_wide_rr() -> bytes:
+    return _ops({"w": _WR, "n": _NP}, ["w"] * 5 + ["n"] * 2)
+
+
+def ops_h_wide_behind() -> bytes:
+    """one two-micro-op instruction, then instructions with one odd
+    read: the second micro-op's reads follow the first's, so the port is
+    free again when the instruction two behind arrives (no held cycle
+    besides 5 and 6)"""
+    return _ops({"w": ([13, (10, 2)], [(20, 2)], 1, True),
+                 "f": ([15], [21], 1), "n": _NP},
+                ["w"] + ["f"] * 7 + ["n"])
+
+
+def ops_i_unit3() -> bytes:
+    """unit instructions (interval 2) with three odd reads: four at 2
+    apart, then 3 apart (the interval does not run in stalled cycles)"""
+    return _ops({"i": ([11, 13, 15], [21], 1, True), "n": _NP},
+                ["i"] * 6 + ["n"] * 2)
+
+
+def ops_j_unit1() -> bytes:
+    return _ops({"i": ([11, 12], [21], 1, True), "n": _NP},
+                ["i"] * 4 + ["n"])
+
+
+def _opx(seq, unit) -> bytes:
+    """read_stage_queue v3 X1, X2', X3 fixtures (collector 5): M = an
+    instruction of resource 4 (xu_smsp) that enters its unit from the
+    read stage, unit = (start interval, admit count, residence, direct
+    slot offset, parked slot offset); F = an instruction of resource 2
+    (fma_smsp, one even read); N = no reads.  One warp."""
+    iv, adm, resd, direct, parked = unit
+    s = Seg(1, 1)
+    s.operand_read(reads_per_cycle=1.0, collector=5.0,
+                   read_latency=5.0, queue_entries=6.0)
+    for res, interval in ((4, float(iv)), (2, 1.0)):
+        node = s.leaf_node(2, {0: 0.0, 1: 1.0, 2: 0.0, 3: interval})
+        s.uses.append((node, 4, b"\0" * 3, res, 2, 0xF, 0, 0))
+    tm = {
+        "M": s.template("MUFU", control=1, src=[10], dst=[23],
+                        svc={1: 17.0, 2: 17.0, 7: float(iv), 10: 4.0,
+                             19: float(adm), 20: float(resd),
+                             21: float(direct), 22: float(parked),
+                             23: 2.0}),
+        "F": s.template("FADD", control=1, src=[10], dst=[21],
+                        svc={1: 4.0, 2: 4.0, 7: 1.0, 10: 2.0}),
+        "N": s.template("NOP", control=1,
+                        svc={1: 4.0, 2: 4.0, 7: 1.0}),
+    }
+    s.warp(0, 0, 0, [(tm[c], None) for c in seq])
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+_XH = (8, 2, 8, 2, 1)      # H100 constants of read_stage_queue v2
+_XB = (4, 3, 6, 2, 2)      # B300
+
+
+def opx_h_m1() -> bytes:
+    return _opx("M" + "F" * 9, _XH)
+
+
+def opx_h_d1() -> bytes:
+    return _opx("MM" + "F" * 16, _XH)
+
+
+def opx_h_d3() -> bytes:
+    return _opx("MFFM" + "F" * 14, _XH)
+
+
+def opx_h_b4() -> bytes:
+    return _opx("MMMM" + "F" * 12, _XH)
+
+
+def opx_h_gnop() -> bytes:
+    return _opx("M" + "N" * 9, _XH)
+
+
+def opx_b_d1() -> bytes:
+    return _opx("MM" + "F" * 16, _XB)
+
+
+def opx_b_d3() -> bytes:
+    return _opx("MFFM" + "F" * 14, _XB)
+
+
+def opx_b_b4() -> bytes:
+    return _opx("MMMM" + "F" * 12, _XB)
+
+
+def opx_h_f12() -> bytes:
+    return _opx("MFF" + "N" * 7, _XH)
+
+
+def opx_h_f23() -> bytes:
+    return _opx("MNFF" + "N" * 6, _XH)
+
+
+def opx_h_f13() -> bytes:
+    return _opx("MFNF" + "N" * 6, _XH)
+
+
+def opx_h_d1f89() -> bytes:
+    return _opx("MM" + "N" * 6 + "FF" + "N" * 8, _XH)
+
+
+def opx_h_d1f9a() -> bytes:
+    return _opx("MM" + "N" * 7 + "FF" + "N" * 7, _XH)
+
+
+def opx_b_d1f56() -> bytes:
+    return _opx("MM" + "N" * 3 + "FF" + "N" * 9, _XB)
+
+
+def opx_b_d1f67() -> bytes:
+    return _opx("MM" + "N" * 4 + "FF" + "N" * 8, _XB)
+
+
 def sl_loop() -> bytes:
     """Stall-ledger transitions: a 3-instruction body replayed four
     times per warp -> the back edge (0x1020 -> 0x1000) counts 3 per
@@ -750,6 +1080,23 @@ def sl_control_floor() -> bytes:
     f1 = s.template("FILL", control=1)
     s.warp(0, 0, 0, [(f4, None), (f1, None), (f1, None), (f1, None)])
     for i in range(4):
+        s.code.append((i, 0, 0x1000 + 16 * i))
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def sl_stall_unit() -> bytes:
+    """read_stage_queue v4 W: four instructions with stall count 2 on
+    an SMSP unit with start interval 2: the cycle both hold the warp is
+    control_floor at the next instruction's address, not the unit."""
+    s = Seg(1, 1)
+    node = s.leaf_node(2, {0: 0.0, 1: 1.0, 2: 0.0, 3: 2.0})
+    s.uses.append((node, 4, b"\0" * 3, 3, 2, 0xF, 0, 0))
+    u2 = s.template("IMAD", control=2, svc={1: 4.0, 2: 4.0, 7: 2.0,
+                                            10: 3.0})
+    f1 = s.template("FILL", control=1)
+    s.warp(0, 0, 0, [(u2, None)] * 4 + [(f1, None)] * 2)
+    for i in range(6):
         s.code.append((i, 0, 0x1000 + 16 * i))
     s.cta(0, 0, 0, 1, 0)
     return container(s.build())
@@ -1635,10 +1982,9 @@ def b20_smsp_accept() -> bytes:
 
 
 def b21_smsp_accept_sm() -> bytes:
-    # four warps on four SMSPs, 4 stores each: each SMSP accepts its
-    # own 4 x 32 = 128 while the SM frontier serialises the 16 stores
-    # to 16 x 16 = 256, so dirty-until = 0 + 256; warp0's fence holds
-    # until 256 + 9 + 5 = 270
+    # four warps on four SMSPs, 4 stores each: the SM frontier
+    # serialises all 16 stores across SM (0->256), and CTA-wide proxy
+    # fence drains the CTA frontier: 256 + 9 + 5 = 270.
     s = Seg(1, 1)
     st = s.template("STS", timing=_st_rows())
     fence, _ = _fence_cycles(s)
@@ -1714,11 +2060,11 @@ def b24_smsp_membar() -> bytes:
     # one warp: 2 shared stores (accepted 0->32 and 32->64 on the SMSP
     # frontier, SM only 32), a MEMBAR (service latency 7), the proxy
     # fence (latency 9, cycles 5), a second MEMBAR, then FILL.
-    # stores issue 0/1 -> dirty-until 64; the first MEMBAR issues at 2
-    # and is held until 64 + 7 = 71; the fence issues at 71 and is
-    # held until 71 + 9 + 5 = 85, clearing the ledger; the second
-    # MEMBAR issues at 85 with nothing dirty -> only its own 7, so
-    # FILL issues at 92.
+    # stores issue 0/1 -> dirty-until 64; per WP-3 (fence_drain_basic),
+    # the first MEMBAR issues at 2, drains until 64 + 7 = 71, and
+    # clears the warp's dirty ledger; the fence then issues at 71 with
+    # nothing dirty (only its own 9 -> 80); the second MEMBAR issues at
+    # 80 -> FILL issues at 87.
     s = Seg(1, 1)
     st = s.template("STS", timing=_st_rows())
     mb, _ = _membar(s, 7.0)
@@ -2534,6 +2880,68 @@ def a16_macc_reduce() -> bytes:
     return container(s.build())
 
 
+# constant_head v1 hold leaf (schema-27 fields 25/26/27) without the
+# C5 smsp scaling: first touch is a flat 129
+CLH = {0: 1.0, 1: 64.0, 2: 65536.0, 12: 129.0, 13: 0.0, 14: 0.0,
+       15: 92.15, 16: 22.75, 17: 27.0, 18: 256.0, 19: 491.1,
+       25: 300.0, 26: 16384.0, 27: 8192.0}
+
+
+def _clh_seg(nloads: int = 2) -> "Seg":
+    s = Seg(1, 1)
+    _cp_leaf(s, CLH)
+    ldc = s.template("LDC", dst=[5])
+    dep = s.template("DEP", src=[5])
+
+    def ld(addr):
+        macc = len(s.macc)
+        s.macc.append((len(s.msec), 1, 3 | 0x10, 0, 0, 0, 0, 0))
+        s.msec.append((addr, 0xFFFFFFFF, 0))
+        s.inst.append((ldc, NONE, macc, len(s.inst)))
+
+    for k in range(nloads):
+        ld(0x200 + 0x40 * k)
+    s.inst.append((dep, NONE, NONE, len(s.inst)))
+    s.warps.append((0, 0, 0, 0, 0, len(s.inst)))
+    for i in range(len(s.inst)):
+        s.code.append((i, 0, 0x1000 + 16 * i))
+    s.cta(0, 0, 0, 1, 0)
+    return s
+
+
+def clh1_full() -> bytes:
+    """constant_head v1: function_code_bytes >= full -> the first
+    uniform load of the launch waits hold (300) + first touch (129)
+    behind the first launch code line arrival (~entry)."""
+    return container(_clh_seg(2).build(), function_code_bytes=16384)
+
+
+def clh2_min() -> bytes:
+    """constant_head v1: function_code_bytes <= min -> no hold; the
+    first uniform load waits the first touch only (~129)."""
+    return container(_clh_seg(2).build(), function_code_bytes=8192)
+
+
+def clh3_half() -> bytes:
+    """constant_head v1: function_code_bytes midway (12288) -> half
+    the hold (150) + first touch (~279)."""
+    return container(_clh_seg(2).build(), function_code_bytes=12288)
+
+
+def clh4_late() -> bytes:
+    """constant_head v1: the first cold uniform load is held past H;
+    the second cold line, first issued after H, waits the first touch
+    only (the fill starts at its own now, not at H)."""
+    return container(_clh_seg(2).build(), function_code_bytes=16384)
+
+
+def clh5_missing() -> bytes:
+    """constant_head v1 fail closed: the leaf carries
+    launch_code_hold_cycles > 0 but LNCH.function_code_bytes is 0 ->
+    missing_fact:function_code_bytes (LNCH)."""
+    return container(_clh_seg(2).build())
+
+
 def c8_const_capacity() -> bytes:
     # schema-27 constant cache WITH capacity (65536 B / 64 B lines):
     # LDC c[0x0][0x200] misses + fills line 8, LDC c[0x0][0x300] misses
@@ -3091,6 +3499,59 @@ def cp6_smsp_retire() -> bytes:
         s.warps.append((0, wi, wi, wi % 4, first, 2))
     s.cta(0, 0, 0, 4, 0)
     return container(s.build())
+
+
+CP_H100_BANK0 = {k: v for k, v in CP_H100.items() if k != 22}
+CP_H100_BANK0.update({23: 321.0, 24: 2048.0})
+
+
+def _cp7_bank0(large_span: bool, fields: dict) -> bytes:
+    """K1: uniform bank-0 first touches pay the 256 B block fetch
+    plus first touch when the launch's code span exceeds the preload
+    threshold; same-block lines pay first touch only.  Field absent
+    or a short code span keeps the flat first-touch behaviour."""
+    s = Seg(1, 1)
+    _cp_leaf(s, fields)
+    ldu = s.template("LDC", dst=[5])
+
+    def ld(addr):
+        macc = len(s.macc)
+        s.macc.append((len(s.msec), 1, 3 | 0x10, 0, 0, 0, 0, 0))
+        s.msec.append((addr, 0xFFFFFFFF, 0))
+        s.inst.append((ldu, NONE, macc, len(s.inst)))
+
+    # two lines of one 256 B block, then one line of the next block
+    for a in (0x200, 0x240, 0x300):
+        ld(a)
+    s.warps.append((0, 0, 0, 0, 0, 3))
+    for i in range(len(s.inst)):
+        s.code.append((i, 0, 0x1000 + 16 * i))
+    if large_span:
+        # unreferenced rows stand for executed code elsewhere in the
+        # launch body; the engine sees the job's code rows, not the
+        # warp-local reachability graph
+        f = s.template("FILL")
+        first = len(s.inst)
+        for _ in range(130):
+            s.inst.append((f, NONE, NONE, len(s.inst)))
+        for i in range(first, len(s.inst)):
+            s.code.append((i, 0, 0x1000 + 16 * i))
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def cp7_bank0_block() -> bytes:
+    return _cp7_bank0(True, CP_H100_BANK0)
+
+
+def cp7_bank0_short() -> bytes:
+    return _cp7_bank0(False, CP_H100_BANK0)
+
+
+def cp7_bank0_nofield() -> bytes:
+    fields = dict(CP_H100_BANK0)
+    del fields[23]
+    return _cp7_bank0(True, fields)
 
 
 def c7_dispatch_no_enabled() -> bytes:
@@ -4274,6 +4735,22 @@ def pl_branch_pieces() -> bytes:
     return container(s.build())
 
 
+def pl_branch_fresolve() -> bytes:
+    """rule T (extended): BRX (stall 6, control_envelope 38) with
+    fallthrough_hold 4, fallthrough_resolve 28, and resolve 3 --
+    0x1010 gets 4 control:branch_fallthrough + 28 control:branch;
+    0x1040 gets 3 control:branch + 2 control:branch_refetch."""
+    s = Seg(1, 1)
+    brx = s.template("BRX", control=6)
+    f = s.template("FILL")
+    s.warp(0, 0, 0, [(brx, None), (f, None)])
+    node = s.leaf_node(5, {4: 38.0, 6: 4.0, 7: 3.0, 8: 28.0})
+    s.uses.append((node, 2, b"\0" * 3, 0, 5, 0x1, 0, 0))
+    _pl_code(s, {1: 0x1040})
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
 def pl_depbar_wait() -> bytes:
     """rule D: m_cpasync_anchor with the wait named DEPBAR.LE and a
     FILL behind it; async_group_wait is booked on the FILL's address."""
@@ -4349,9 +4826,148 @@ def pl_defer_pass() -> bytes:
                      ["IMAD", "UIADD3", "FFMA", "LDC", "LDC"])
 
 
+def sl_defer_warpgroup_arrive() -> bytes:
+    """rule B extension: a WARPGROUP.ARRIVE instance (semantics kind
+    warpgroup_arrive) behind a DEFER_BLOCKING BAR never stops the
+    scan; the cta_barrier wait is booked on the first stopping
+    instance behind it (the HGMMA).  2-warp CTA, warp 0 delayed by
+    FILLs; warp0 pcs: BAR 0x1140 / ARRIVE 0x1150 / HGMMA 0x1160,
+    warp1 pcs: BAR 0x1180 / ARRIVE 0x1190 / HGMMA 0x11a0."""
+    s = Seg(1, 2)
+    f = s.template("FILL")
+    bar = s.template("BAR", control=6, flags=512,
+                     timing=((TK_CTA_REL, {0: 7.0, 1: 1.0, 21: 5.0}),))
+    arr = s.template("WARPGROUP.ARRIVE", control=1)
+    hg = s.template("HGMMA", control=1)
+    sema = s.semantic(CTA_WAIT, flags=ALSO_ARRIVES, fields=(0, 0, 0))
+    arrsema = s.semantic(WG_ARRIVE, fields=(0, 1))
+    tail = [(bar, sema), (arr, arrsema), (hg, None), (f, None)]
+    s.warp(0, 0, 0, fills(f, 20) + tail)
+    s.warp(0, 1, 1, tail)
+    _pl_code(s)
+    s.cta(0, 0, 0, 2, 0)
+    return container(s.build())
+
+
+def wa_bar_stall_split() -> bytes:
+    """5A: BAR.SYNC.DEFER_BLOCKING with stall=12 (release=15) splits
+    [issue+1, issue+12) onto control_floor at BAR+16 (0x1010) and only
+    the remaining [issue+12, release) onto cta_barrier at defer_target
+    (0x1020)."""
+    s = Seg(1, 1)
+    bar = s.template("BAR", control=12, flags=512,
+                     timing=((TK_CTA_REL, {0: 15.0, 1: 1.0, 21: 5.0}),))
+    imad = s.template("IMAD", control=1, svc={1: 1.0, 2: 1.0, 10: 1.0})
+    ldc = s.template("LDC", control=1, svc={1: 1.0, 2: 1.0})
+    sema = s.semantic(CTA_WAIT, flags=ALSO_ARRIVES, fields=(0, 0, 0))
+    s.warp(0, 0, 0, [(bar, sema), (imad, None), (ldc, None)])
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def wa_fetch_seq_control() -> bytes:
+    """5B seq: FILL (stall=12) before a cold 128B line crossing
+    (0x0000 -> 0x0080) preserves [issue+1, issue+12) as control_floor
+    before fetch claims [issue+12, fetch_ready)."""
+    s = Seg(1, 1)
+    fn = s.leaf_node(26, {0: 1.0, 1: 128.0, 3: 2.0, 6: 4096.0,
+                          7: 65536.0, 8: 5.0, 9: 20.0, 10: 40.0,
+                          11: 128.0, 12: 0.0, 13: 1.0, 15: 0.0})
+    s.uses.append(init_use(fn, 26))
+    f12 = s.template("FILL", control=12)
+    f1 = s.template("FILL", control=1)
+    s.warp(0, 0, 0, [(f12, None), (f1, None)])
+    s.code.append((0, 0, 0x0000))
+    s.code.append((1, 0, 0x0080))
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def wa_fetch_branch_control() -> bytes:
+    """5B branch: taken BRA jumping onto a cold line (0x0000 -> 0x0200)
+    records the four-piece branch envelope before fetch claims the
+    remaining no_instruction cycles."""
+    s = Seg(1, 1)
+    fn = s.leaf_node(26, {0: 1.0, 1: 128.0, 3: 2.0, 6: 4096.0,
+                          7: 65536.0, 8: 5.0, 9: 20.0, 10: 40.0,
+                          11: 128.0, 12: 0.0, 13: 1.0, 15: 0.0})
+    s.uses.append(init_use(fn, 26))
+    bra = s.template("BRA", control=1)
+    f = s.template("FILL", control=1)
+    s.warp(0, 0, 0, [(bra, None), (f, None)])
+    node = s.leaf_node(5, {4: 10.0, 6: 4.0, 7: 3.0})
+    s.uses.append((node, 2, b"\0" * 3, 0, 5, 0x1, 0, 0))
+    s.code.append((0, 0, 0x0000))
+    s.code.append((1, 0, 0x0200))
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def _wa_entry_frag(with_elect: bool) -> bytes:
+    s = Seg(1, 1)
+    node = _lifecycle_node(s, {6: 40.0}, None)
+    s.uses.append(init_use(node, 25))
+    fn = s.leaf_node(26, {0: 1.0, 1: 128.0, 3: 2.0, 6: 4096.0,
+                          7: 65536.0, 8: 5.0, 9: 20.0, 10: 100.0,
+                          11: 128.0, 12: 0.0, 13: 1.0, 15: 10.0})
+    s.uses.append(init_use(fn, 26))
+    first = s.template("ELECT" if with_elect else "IADD")
+    utc = s.template("UTCATOMSWS")
+    f = s.template("FILL")
+    s.warp(0, 0, 0, [(first, None), (utc, None), (f, None)])
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def wa_ef_tmem() -> bytes:
+    return _wa_entry_frag(True)
+
+
+def wa_ef_plain() -> bytes:
+    return _wa_entry_frag(False)
+
+
 def pl_bar_plain() -> bytes:
     # a BAR without DEFER_BLOCKING keeps the next instance (inst 1)
     return _pl_defer(False, 6, ["IMAD", "LDC"])
+
+
+def _pl_bar_post(defer: bool) -> bytes:
+    """stage 6B: 3 warps on SMSP 0 sharing a CTA barrier; warps 0 and 1
+    arrive before warp 2 (which fills for 10 cycles first).  Both
+    while waiting for release and after release while waiting for an
+    issue slot, the skipped warps keep `cta_barrier` (and 0
+    `issue_slot`) on their booking PC."""
+    s = Seg(1, 3)
+    f = s.template("FILL")
+    bar = s.template("BAR", control=6, flags=512 if defer else 0,
+                     timing=((TK_CTA_REL, {0: 7.0, 1: 1.0, 21: 5.0}),))
+    imad = s.template("IMAD", control=1, svc={1: 1.0, 2: 1.0, 10: 1.0})
+    ldc = s.template("LDC", control=1, svc={1: 1.0, 2: 1.0})
+    sema = s.semantic(CTA_WAIT, flags=ALSO_ARRIVES, fields=(0, 0, 0))
+    seqs = [
+        [(bar, sema), (imad, None), (ldc, None)],
+        [(bar, sema), (imad, None), (ldc, None)],
+        fills(f, 10) + [(bar, sema), (imad, None), (ldc, None)],
+    ]
+    for wi, seq in enumerate(seqs):
+        first = len(s.inst)
+        for tmpl, sem in seq:
+            s.instance(tmpl, sem, None)
+        s.warps.append((0, wi, 4 * wi, 0, first, len(seq)))
+    _pl_code(s)
+    s.cta(0, 0, 0, 3, 0)
+    return container(s.build())
+
+
+def pl_bar_post_release() -> bytes:
+    return _pl_bar_post(False)
+
+
+def pl_defer_post_release() -> bytes:
+    return _pl_bar_post(True)
 
 
 def pl_membar_names() -> bytes:
@@ -4417,11 +5033,13 @@ def pl_fence_waiter() -> bytes:
 
 
 def pl_fence_service_waiter() -> bytes:
-    """rule F (extended), service-floor form (b300 s.fence_bar, first
-    copy): FENCE.VIEW.ASYNC.S (stall 2, result 20, write barrier 2),
-    two VIADD, then a BAR whose wait mask holds barrier 2.  The part of
-    the floor beyond the stall field is booked on the BAR (0x1030); the
-    stall-field part stays control_floor on the next instance (0x1010)."""
+    """rule F (extended), service-floor form (b300 s.fence_bar /
+    membar_fence_drain v1): FENCE.VIEW.ASYNC.S (stall 2, result 20, write
+    barrier 2), two VIADD, then a BAR whose wait mask holds barrier 2.
+    Because FENCE carries its result latency strictly on wb=2 (not
+    control_floor), the two VIADDs issue immediately behind stall=2 and
+    the 16-cycle wait is booked as barrier:FENCE.VIEW.ASYNC.S on BAR
+    (0x1030)."""
     s = Seg(1, 1)
     fen = s.template("FENCE.VIEW.ASYNC.S", control=2, scoreboard_write=2,
                      svc={1: 20.0, 2: 20.0})
@@ -4473,6 +5091,400 @@ def pl_origin_cap() -> bytes:
 
 def pl_origin_off() -> bytes:
     return _pl_origin(False, 100000.0)
+
+
+def _c2_ldgsts_bar(sbw: int) -> bytes:
+    s = Seg(1, 1)
+    ldgsts = s.template("LDGSTS", scoreboard_write=sbw, control=15,
+                        timing=((39, {0: 50.0, 1: 1.0}),))
+    iadd3 = s.template("IADD3", scoreboard_wait_mask=0x01)
+    f = s.template("FILL")
+    s.warp(0, 0, 0,
+           [(ldgsts, s.semantic(CP_ISSUE, fields=(0, 0, NONE))),
+            (iadd3, None), (f, None)])
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def _pl_nanosleep(interleaved: bool) -> bytes:
+    """stage 6D: NANOSLEEP at 0x1060 followed either directly by
+    0x1070 (sequential) or by an interleaved instance at 0x02e0 before
+    returning to 0x1070.  suspended:sleep must land on 0x1070 in both."""
+    s = Seg(1, 1)
+    ns = s.template("NANOSLEEP", control=1,
+                    timing=((TK_NANOSLEEP, {0: 50.0, 1: 1.0}),))
+    f = s.template("FILL", control=1)
+    if interleaved:
+        s.warp(0, 0, 0, [(ns, s.semantic(NANOSLEEP, fields=(50,))),
+                         (f, None), (f, None)])
+        _pl_code(s, addrs={0: 0x1060, 1: 0x02e0, 2: 0x1070})
+    else:
+        s.warp(0, 0, 0, [(ns, s.semantic(NANOSLEEP, fields=(50,))), (f, None)])
+        _pl_code(s, addrs={0: 0x1060, 1: 0x1070})
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def _s3_nanosleep_warpsync(diverged: bool) -> bytes:
+    """S3-A (sleep_warpsync_basic v1): NANOSLEEP.SYNCS at 0x1060 followed
+    by SYNCS (0x1070), BRA (0x1080), WARPSYNC.ALL (0x1090).  Diverged
+    executes with SEMA_FLAG_DIVERGED -> sleep samples on 0x1090;
+    converged -> sleep samples on 0x1070."""
+    s = Seg(1, 1)
+    ns = s.template("NANOSLEEP.SYNCS", control=1,
+                    timing=((TK_NANOSLEEP, {0: 50.0, 1: 1.0}),))
+    syncs = s.template("SYNCS.PHASECHK", control=1)
+    bra = s.template("BRA", control=1)
+    ws = s.template("WARPSYNC.ALL", control=1)
+    flags = SYNCS | (DIVERGED if diverged else 0)
+    s.warp(0, 0, 0, [(ns, s.semantic(NANOSLEEP, flags=flags, fields=(50,))),
+                     (syncs, None), (bra, None), (ws, None)])
+    _pl_code(s, addrs={0: 0x1060, 1: 0x1070, 2: 0x1080, 3: 0x1090})
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def s3_nanosleep_warpsync_diverged() -> bytes:
+    return _s3_nanosleep_warpsync(True)
+
+
+def s3_nanosleep_warpsync_converged() -> bytes:
+    return _s3_nanosleep_warpsync(False)
+
+
+def c2_ldgsts_wbar() -> bytes:
+    return _c2_ldgsts_bar(0)
+
+
+def c2_ldgsts_no_wbar() -> bytes:
+    return _c2_ldgsts_bar(7)
+
+
+def s2_utmacmdflush_rbar() -> bytes:
+    """UTMACMDFLUSH (kSemaBulkGroupCommit, sbr=4) holds its read barrier until
+    the committed bulk group's completion so a later waiter on barrier 4
+    stalls on barrier:UTMACMDFLUSH:read."""
+    s = Seg(1, 1)
+    utmastg = s.template(
+        "UTMASTG", control=1,
+        timing=((TK_TMA_COMPLETE, {0: 40.0, 1: 1.0}),))
+    flush = s.template("UTMACMDFLUSH", scoreboard_read=4, control=8)
+    sts = s.template("STS", scoreboard_wait_mask=0x10)
+    f = s.template("FILL")
+    s.warp(0, 0, 0,
+           [(utmastg, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def s2_utmacmdflush_empty_no_rbar() -> bytes:
+    """UTMACMDFLUSH on an empty bulk group completes immediately and does not
+    raise its read barrier."""
+    s = Seg(1, 1)
+    flush = s.template("UTMACMDFLUSH", scoreboard_read=2, control=8)
+    sts = s.template("STS", scoreboard_wait_mask=0x04)
+    f = s.template("FILL")
+    s.warp(0, 0, 0,
+           [(flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def s2_utmacmdflush_double_buf() -> bytes:
+    """Double-buffered UTMACMDFLUSH (sbr=4 then sbr=5): waiter on barrier 4
+    wakes when group 1 completes without waiting on longer group 2."""
+    s = Seg(1, 1)
+    u1 = s.template(
+        "UTMASTG", control=1,
+        timing=((TK_TMA_COMPLETE, {0: 40.0, 1: 1.0}),))
+    fl1 = s.template("UTMACMDFLUSH", scoreboard_read=4, control=2)
+    u2 = s.template(
+        "UTMASTG", control=1,
+        timing=((TK_TMA_COMPLETE, {0: 80.0, 1: 1.0}),))
+    fl2 = s.template("UTMACMDFLUSH", scoreboard_read=5, control=8)
+    sts = s.template("STS", scoreboard_wait_mask=0x10)
+    f = s.template("FILL")
+    s.warp(0, 0, 0,
+           [(u1, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (fl1, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (u2, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (fl2, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def s2_utmacmdflush_wg_elected_first() -> bytes:
+    """Two warps in the same warpgroup share the elected warp's bulk flush
+    wave when the elected warp commits first."""
+    s = Seg(1, 2)
+    utmastg = s.template(
+        "UTMASTG", control=1,
+        timing=((TK_TMA_COMPLETE, {0: 40.0, 1: 1.0}),))
+    flush = s.template("UTMACMDFLUSH", scoreboard_read=4, control=8)
+    sts = s.template("STS", scoreboard_wait_mask=0x10)
+    f4 = s.template("FILL", control=4)
+    f = s.template("FILL")
+    s.warp(0, 0, 0,
+           [(utmastg, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    s.warp(0, 1, 1,
+           [(f4, None),
+            (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    _pl_code(s, {0: 0x1010, 1: 0x1020, 2: 0x1030, 3: 0x1040,
+                 4: 0x1000, 5: 0x1020, 6: 0x1030, 7: 0x1040})
+    s.cta(0, 0, 0, 2, 0)
+    return container(s.build())
+
+
+def s2_utmacmdflush_wg_sibling_first() -> bytes:
+    """A sibling warp executing UTMACMDFLUSH before the elected warp's UTMASTG
+    is retroactively held by the wave once the elected warp commits."""
+    s = Seg(1, 2)
+    f3 = s.template("FILL", control=3)
+    utmastg = s.template(
+        "UTMASTG", control=1,
+        timing=((TK_TMA_COMPLETE, {0: 40.0, 1: 1.0}),))
+    fl_w0 = s.template("UTMACMDFLUSH", scoreboard_read=4, control=8)
+    fl_w1 = s.template("UTMACMDFLUSH", scoreboard_read=4, control=10)
+    sts = s.template("STS", scoreboard_wait_mask=0x10)
+    f = s.template("FILL")
+    s.warp(0, 0, 0,
+           [(f3, None),
+            (utmastg, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (fl_w0, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    s.warp(0, 1, 1,
+           [(fl_w1, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    _pl_code(s, {0: 0x1000, 1: 0x1010, 2: 0x1020, 3: 0x1030, 4: 0x1040,
+                 5: 0x1020, 6: 0x1030, 7: 0x1040})
+    s.cta(0, 0, 0, 2, 0)
+    return container(s.build())
+
+
+def s2_utmacmdflush_wg_isolated() -> bytes:
+    """Warps in different warpgroups of the same CTA do not share UTMACMDFLUSH
+    waves even at the same code address."""
+    s = Seg(1, 2)
+    utmastg = s.template(
+        "UTMASTG", control=1,
+        timing=((TK_TMA_COMPLETE, {0: 40.0, 1: 1.0}),))
+    flush = s.template("UTMACMDFLUSH", scoreboard_read=4, control=8)
+    sts = s.template("STS", scoreboard_wait_mask=0x10)
+    f4 = s.template("FILL", control=4)
+    f = s.template("FILL")
+    s.warp(0, 0, 0,
+           [(utmastg, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    s.warp(0, 4, 5,
+           [(f4, None),
+            (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    _pl_code(s, {0: 0x1010, 1: 0x1020, 2: 0x1030, 3: 0x1040,
+                 4: 0x1000, 5: 0x1020, 6: 0x1030, 7: 0x1040})
+    s.cta(0, 0, 0, 2, 0)
+    return container(s.build())
+
+
+def s2_utmacmdflush_wg_two_elected() -> bytes:
+    """Four warps in one warpgroup where two elected warps execute UTMASTG
+    with different completions (30 vs 70); all four warps' barriers must
+    be updated to the maximum completion (70)."""
+    s = Seg(1, 4)
+    u_short = s.template(
+        "UTMASTG", control=1,
+        timing=((TK_TMA_COMPLETE, {0: 30.0, 1: 1.0}),))
+    u_long = s.template(
+        "UTMASTG", control=1,
+        timing=((TK_TMA_COMPLETE, {0: 70.0, 1: 1.0}),))
+    fl_w1 = s.template("UTMACMDFLUSH", scoreboard_read=4, control=12)
+    fl = s.template("UTMACMDFLUSH", scoreboard_read=4, control=8)
+    sts = s.template("STS", scoreboard_wait_mask=0x10)
+    f2 = s.template("FILL", control=2)
+    f4 = s.template("FILL", control=4)
+    f6 = s.template("FILL", control=6)
+    f = s.template("FILL")
+    s.warp(0, 0, 0,
+           [(f2, None),
+            (u_short, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (fl, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    s.warp(0, 1, 1,
+           [(fl_w1, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    s.warp(0, 2, 2,
+           [(f4, None),
+            (u_long, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (fl, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    s.warp(0, 3, 3,
+           [(f6, None),
+            (fl, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (sts, None), (f, None)])
+    _pl_code(s, {
+        0: 0x1000, 1: 0x1010, 2: 0x1020, 3: 0x1030, 4: 0x1040,
+        5: 0x1020, 6: 0x1030, 7: 0x1040,
+        8: 0x1000, 9: 0x1010, 10: 0x1020, 11: 0x1030, 12: 0x1040,
+        13: 0x1000, 14: 0x1020, 15: 0x1030, 16: 0x1040,
+    })
+    s.cta(0, 0, 0, 4, 0)
+    return container(s.build())
+
+
+def s2_bulk_wg_elected() -> bytes:
+    """WP-2: Four warps in one warpgroup; only warp 0 issues UTMASTG, then
+    all four run UTMACMDFLUSH + DEPBAR.LE SB0, 0 + BAR.SYNC.  Every warp
+    waits in async_group_wait on BAR.SYNC instead of cta_barrier."""
+    s = Seg(1, 4)
+    utmastg = s.template(
+        "UTMASTG", timing=((TK_TMA_COMPLETE, {0: 50.0, 1: 1.0}),))
+    flush = s.template("UTMACMDFLUSH")
+    dep = s.template("DEPBAR.LE")
+    bar = _cta_bar_template(s)
+    f = s.template("FILL")
+    bsema = s.semantic(CTA_WAIT, flags=ALSO_ARRIVES, fields=(0, 0, 0))
+    s.warp(0, 0, 0,
+           [(utmastg, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (dep, s.semantic(BULK_WAIT, fields=(0, 0))),
+            (bar, bsema), (f, None)])
+    for k in range(1, 4):
+        s.warp(0, k, k,
+               [(f, None),
+                (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+                (dep, s.semantic(BULK_WAIT, fields=(0, 0))),
+                (bar, bsema), (f, None)])
+    addrs = {}
+    for k in range(4):
+        base = 5 * k
+        addrs[base + 0] = 0x1010
+        addrs[base + 1] = 0x1020
+        addrs[base + 2] = 0x1030
+        addrs[base + 3] = 0x1040
+        addrs[base + 4] = 0x1050
+    _pl_code(s, addrs)
+    s.cta(0, 0, 0, 4, 0)
+    return container(s.build())
+
+
+def s2_bulk_wg_keep1() -> bytes:
+    """WP-2: Four warps in one warpgroup running 2 rounds of
+    UTMACMDFLUSH + DEPBAR.LE SB0, 1 while only warp 0 issues UTMASTG.
+    Sibling UTMACMDFLUSH must NOT push empty groups; round 1 passes at
+    cycle 2 and round 2 holds all 4 warps until round 1 completes (50)."""
+    s = Seg(1, 4)
+    utmastg = s.template(
+        "UTMASTG", timing=((TK_TMA_COMPLETE, {0: 50.0, 1: 1.0}),))
+    flush = s.template("UTMACMDFLUSH")
+    dep = s.template("DEPBAR.LE")
+    f = s.template("FILL")
+    w0 = [
+        (utmastg, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+        (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+        (dep, s.semantic(BULK_WAIT, fields=(0, 1))),
+        (utmastg, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+        (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+        (dep, s.semantic(BULK_WAIT, fields=(0, 1))),
+        (f, None),
+    ]
+    s.warp(0, 0, 0, w0)
+    wk = [
+        (f, None),
+        (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+        (dep, s.semantic(BULK_WAIT, fields=(0, 1))),
+        (f, None),
+        (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+        (dep, s.semantic(BULK_WAIT, fields=(0, 1))),
+        (f, None),
+    ]
+    for k in range(1, 4):
+        s.warp(0, k, k, wk)
+    s.cta(0, 0, 0, 4, 0)
+    return container(s.build())
+
+
+def s2_bulk_wg_isolated() -> bytes:
+    """WP-2: Two warpgroups in the same CTA (warp 0 in wg0, warp 1 in
+    wg1 at warp_in_cta=4).  WG0's committed bulk group does not hold WG1."""
+    s = Seg(1, 2)
+    utmastg = s.template(
+        "UTMASTG", timing=((TK_TMA_COMPLETE, {0: 50.0, 1: 1.0}),))
+    flush = s.template("UTMACMDFLUSH")
+    dep = s.template("DEPBAR.LE")
+    f = s.template("FILL")
+    s.warp(0, 0, 0,
+           [(utmastg, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (f, None)])
+    s.warp(0, 4, 5,
+           [(f, None),
+            (dep, s.semantic(BULK_WAIT, fields=(0, 0))),
+            (f, None)])
+    s.cta(0, 0, 0, 2, 0)
+    return container(s.build())
+
+
+def pl_nanosleep_interleaved() -> bytes:
+    return _pl_nanosleep(True)
+
+
+def pl_nanosleep_seq() -> bytes:
+    return _pl_nanosleep(False)
+
+
+def s2_fence_per_warp_asym() -> bytes:
+    """Topic 3: Two warps in the same CTA; warp 0 issues 0 STS + MEMBAR +
+    FENCE.VIEW while warp 1 issues 4 STS (40 cyc SM accept each -> 160).
+    MEMBAR is strictly per-warp (clean -> issues FENCE at 7), while
+    FENCE.VIEW.ASYNC.S sees CTA-wide warp 1's stores (ceil(160+9+75.26+2048/569)=248)."""
+    s = Seg(1, 2)
+    st = s.template("STS", timing=((6, {0: 40.0, 1: 1.0}),))
+    mb, _ = _membar(s, 7.0)
+    fence, _ = _fence(s, True)
+    f = s.template("FILL")
+    w0 = len(s.inst)
+    s.instance(mb)
+    s.instance(fence, s.semantic(DESC_VIS, fields=(5,)))
+    s.instance(f)
+    s.warps.append((0, 0, 0, 0, w0, 3))
+    w1 = len(s.inst)
+    for _ in range(4):
+        s.instance(st, None, _sts(s, 16))
+    s.instance(f)
+    s.warps.append((0, 1, 1, 1, w1, 5))
+    s.cta(0, 0, 0, 2, 0)
+    return container(s.build())
+
+
+def s2_fence_elapsed_drain() -> bytes:
+    """WP-3: Warp 0 issues 2 STS (accepted by cycle 64), runs 70 FILL
+    cycles past 64, then issues FENCE.VIEW at cycle 72; since
+    now_ >= fence_dirty_until_, no extra drain is charged (72 + 9 = 81)."""
+    s = Seg(1, 1)
+    st = s.template("STS", timing=_st_rows())
+    fence, _ = _fence(s, True)
+    f = s.template("FILL")
+    first = len(s.inst)
+    for _ in range(2):
+        s.instance(st, None, _sts(s, 16))
+    for _ in range(70):
+        s.instance(f)
+    s.instance(fence, s.semantic(DESC_VIS, fields=(5,)))
+    s.instance(f)
+    s.warps.append((0, 0, 0, 0, first, 74))
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
 
 
 FIXTURES = {
@@ -4600,7 +5612,48 @@ FIXTURES = {
     "sl_waits": sl_waits,
     "sl_loop": sl_loop,
     "sl_issue_slot": sl_issue_slot,
+    "wp_unit_barrier": wp_unit_barrier,
+    "opp_a_even8": opp_a_even8,
+    "opp_b_alt": opp_b_alt,
+    "opp_c_pair": opp_c_pair,
+    "opp_d_served": opp_d_served,
+    "opp_e_two_warps": opp_e_two_warps,
+    "opq_a_even8": opq_a_even8,
+    "opq_b_alt": opq_b_alt,
+    "opq_c_pair": opq_c_pair,
+    "opq_d_served": opq_d_served,
+    "opq_e_two_warps": opq_e_two_warps,
+    "opq_f_chain": opq_f_chain,
+    "opq_g_stall": opq_g_stall,
+    "opq_i_mixed": opq_i_mixed,
+    "ops_a_even8": ops_a_even8,
+    "ops_b_alt": ops_b_alt,
+    "ops_e_two_then_nop": ops_e_two_then_nop,
+    "ops_f_gap": ops_f_gap,
+    "ops_g_stall": ops_g_stall,
+    "ops_h_wide1": ops_h_wide1,
+    "ops_h_wide5": ops_h_wide5,
+    "ops_h_wide_rr": ops_h_wide_rr,
+    "ops_h_wide_behind": ops_h_wide_behind,
+    "ops_i_unit3": ops_i_unit3,
+    "ops_j_unit1": ops_j_unit1,
+    "opx_h_m1": opx_h_m1,
+    "opx_h_d1": opx_h_d1,
+    "opx_h_d3": opx_h_d3,
+    "opx_h_b4": opx_h_b4,
+    "opx_h_gnop": opx_h_gnop,
+    "opx_b_d1": opx_b_d1,
+    "opx_b_d3": opx_b_d3,
+    "opx_b_b4": opx_b_b4,
+    "opx_h_f12": opx_h_f12,
+    "opx_h_f23": opx_h_f23,
+    "opx_h_f13": opx_h_f13,
+    "opx_h_d1f89": opx_h_d1f89,
+    "opx_h_d1f9a": opx_h_d1f9a,
+    "opx_b_d1f56": opx_b_d1f56,
+    "opx_b_d1f67": opx_b_d1f67,
     "sl_control_floor": sl_control_floor,
+    "sl_stall_unit": sl_stall_unit,
     "sl_due": sl_due,
     "sl_cta_barrier": sl_cta_barrier,
     "sl_cluster_barrier": sl_cluster_barrier,
@@ -4610,6 +5663,7 @@ FIXTURES = {
     "a28_read_barrier_global": a28_read_barrier_global,
     "a28b_read_barrier_merged": a28b_read_barrier_merged,
     "a28c_read_barrier_store": a28c_read_barrier_store,
+    "s3_lane_stg_rbar": s3_lane_stg_rbar,
     "m_syncs_wake": m_syncs_wake,
     "m_cpasync_anchor": m_cpasync_anchor,
     "m_l1_port": m_l1_port,
@@ -4632,6 +5686,28 @@ FIXTURES = {
     "cp6_smsp3": cp6_smsp3,
     "cp6_smsp4": cp6_smsp4,
     "cp6_smsp_retire": cp6_smsp_retire,
+    "cp7_bank0_block": cp7_bank0_block,
+    "cp7_bank0_short": cp7_bank0_short,
+    "cp7_bank0_nofield": cp7_bank0_nofield,
+    "c2_ldgsts_wbar": c2_ldgsts_wbar,
+    "c2_ldgsts_no_wbar": c2_ldgsts_no_wbar,
+    "s2_utmacmdflush_rbar": s2_utmacmdflush_rbar,
+    "s2_utmacmdflush_empty_no_rbar": s2_utmacmdflush_empty_no_rbar,
+    "s2_utmacmdflush_double_buf": s2_utmacmdflush_double_buf,
+    "s2_utmacmdflush_wg_elected_first": s2_utmacmdflush_wg_elected_first,
+    "s2_utmacmdflush_wg_sibling_first": s2_utmacmdflush_wg_sibling_first,
+    "s2_utmacmdflush_wg_isolated": s2_utmacmdflush_wg_isolated,
+    "s2_utmacmdflush_wg_two_elected": s2_utmacmdflush_wg_two_elected,
+    "s2_bulk_wg_elected": s2_bulk_wg_elected,
+    "s2_bulk_wg_keep1": s2_bulk_wg_keep1,
+    "s2_bulk_wg_isolated": s2_bulk_wg_isolated,
+    "s2_fence_per_warp_asym": s2_fence_per_warp_asym,
+    "s2_fence_elapsed_drain": s2_fence_elapsed_drain,
+    "clh1_full": clh1_full,
+    "clh2_min": clh2_min,
+    "clh3_half": clh3_half,
+    "clh4_late": clh4_late,
+    "clh5_missing": clh5_missing,
     "c8_const_capacity": c8_const_capacity,
     "c8b_const_inflight": c8b_const_inflight,
     "c8c_bank0": c8c_bank0,
@@ -4689,12 +5765,21 @@ FIXTURES = {
     "mio_constant_turn": mio_constant_turn,
     "mio_constant_turn_off": mio_constant_turn_off,
     "pl_branch_pieces": pl_branch_pieces,
+    "pl_branch_fresolve": pl_branch_fresolve,
     "pl_depbar_wait": pl_depbar_wait,
     "pl_defer_d4": pl_defer_d4,
     "pl_defer_d5": pl_defer_d5,
     "pl_defer_umov": pl_defer_umov,
     "pl_defer_pass": pl_defer_pass,
     "pl_bar_plain": pl_bar_plain,
+    "pl_bar_post_release": pl_bar_post_release,
+    "pl_defer_post_release": pl_defer_post_release,
+    "sl_defer_warpgroup_arrive": sl_defer_warpgroup_arrive,
+    "wa_bar_stall_split": wa_bar_stall_split,
+    "wa_fetch_seq_control": wa_fetch_seq_control,
+    "wa_fetch_branch_control": wa_fetch_branch_control,
+    "wa_ef_tmem": wa_ef_tmem,
+    "wa_ef_plain": wa_ef_plain,
     "pl_membar_names": pl_membar_names,
     "pl_fence_drain": pl_fence_drain,
     "pl_fence_waiter": pl_fence_waiter,
@@ -4702,10 +5787,542 @@ FIXTURES = {
     "pl_origin_all": pl_origin_all,
     "pl_origin_cap": pl_origin_cap,
     "pl_origin_off": pl_origin_off,
+    "pl_nanosleep_interleaved": pl_nanosleep_interleaved,
+    "pl_nanosleep_seq": pl_nanosleep_seq,
+    "s3_nanosleep_warpsync_diverged": s3_nanosleep_warpsync_diverged,
+    "s3_nanosleep_warpsync_converged": s3_nanosleep_warpsync_converged,
 }
 
 
+def _ws(warps_instr: list, selection: float = 1.0, order: float = 0.0,
+        issue_slots: float = 1.0, spread: bool = False,
+        holder: float = 0.0, yorder: float = 0.0,
+        ypos: float = 0.0) -> bytes:
+    """warp_sched fixtures: warps pinned to SMSP 0 (slots 0, 4, 8, ...;
+    spread: slot = index),
+    each with its list of control words; scheduler row with
+    selection_policy / normal_order."""
+    s = Seg(1, len(warps_instr))
+    node = s.leaf_node(7, {1: 1.0, 2: issue_slots, 3: 1.0,
+                           6: selection, 7: order, 8: holder, 9: yorder,
+                           10: ypos})
+    s.uses.append((node, 7, b"\0" * 3, 0, 7, 0xF, 0, 0))
+    tmpl = {}
+    for ctl in sorted({c for w in warps_instr for c in w}):
+        tmpl[ctl] = s.template("FILL", control=ctl)
+    for wi, ctls in enumerate(warps_instr):
+        first = len(s.inst)
+        for c in ctls:
+            s.instance(tmpl[c], None, None)
+        slot = wi if spread else 4 * wi
+        s.warps.append((0, wi, slot, slot % 4, first, len(ctls)))
+    for i in range(len(s.inst)):
+        s.code.append((i, 0, 0x1000 + 16 * i))
+    s.cta(0, 0, 0, len(warps_instr), 0)
+    return container(s.build())
+
+
+def _ws_unit(holder: float, ii: float = 2.0, n: int = 4) -> bytes:
+    """warp_sched v2 (f): two warps on one SMSP, n MUFU each, on a unit
+    with initiation interval `ii`."""
+    s = Seg(1, 2)
+    sch = s.leaf_node(7, {1: 1.0, 2: 1.0, 3: 1.0, 6: 1.0, 7: 0.0,
+                          8: holder, 9: 0.0})
+    s.uses.append((sch, 7, b"\0" * 3, 0, 7, 0xF, 0, 0))
+    node = s.leaf_node(2, {0: 0.0, 1: 1.0, 2: 0.0, 3: ii})
+    s.uses.append((node, 4, b"\0" * 3, 4, 2, 0xF, 0, 0))
+    xu = s.template("MUFU", svc={1: 18.0, 7: ii, 10: 4.0})
+    for wi in range(2):
+        first = len(s.inst)
+        for _ in range(n):
+            s.instance(xu, None, None)
+        s.warps.append((0, wi, 4 * wi, 0, first, n))
+    for i in range(len(s.inst)):
+        s.code.append((i, 0, 0x1000 + 16 * i))
+    s.cta(0, 0, 0, 2, 0)
+    return container(s.build())
+
+
+def _ws_fixtures() -> dict:
+    # (a) one hinted warp (stall 2) next to an un-hinted one with a gap
+    a = [[1, 1, 3, 1, 1, 1], [0x12, 0x12, 0x12]]
+    # (b) three un-yielded warps at stall 2
+    b = [[2] * 6 for _ in range(3)]
+    # (c) a stall-1 run keeps the slot
+    c = [[1] * 6, [1] * 6]
+    # (d) yielded warps in the order of their yields
+    d = [[6, 0x12, 0x12], [0x13, 0x14, 0x12]]
+    # (e) 32 warps, hinted loop head
+    e = [[0x12] + [1, 1, 1] * 4 for _ in range(32)]
+    # (g) three yielded warps ready at cycle 16 with yields at 2 < 5 < 8
+    g = [[8, 0x18, 0x12], [4, 0x1B, 0x12], [0x1E, 0x12]]
+    # (h) two warps at stall 2 and a third that can issue from the start
+    h = [[2] * 6, [2] * 6, [1] * 3]
+    # (v7) three yielded warps ready at cycle 16 with yields at 1, 5, 8
+    # (ages 15, 11, 8 at positions 0, 1, 2)
+    v7 = [[1, 0x1F, 0x12], [3, 0x1B, 0x12], [5, 0x18, 0x12]]
+    return {
+        "ws_a_hint_two": lambda: _ws(a),
+        "ws_b_turn_o1": lambda: _ws(b, order=0.0),
+        "ws_b_turn_o2": lambda: _ws(b, order=1.0),
+        "ws_c_stall1_run": lambda: _ws(c),
+        "ws_d_yield_order": lambda: _ws(d),
+        "ws_e_w32": lambda: _ws(e, spread=True),
+        "ws_e_w32_o2": lambda: _ws(e, order=1.0, spread=True),
+        "ws_slots2": lambda: _ws(c, issue_slots=2.0),
+        "ws_f_unit_h0": lambda: _ws_unit(0.0),
+        "ws_f_unit_h1": lambda: _ws_unit(1.0),
+        "ws_h_h1": lambda: _ws(h, holder=1.0),
+        "ws_h_h2": lambda: _ws(h, holder=2.0),
+        "ws_g_y0": lambda: _ws(g, yorder=0.0),
+        "ws_g_y1": lambda: _ws(g, yorder=1.0),
+        "ws_g_y2": lambda: _ws(g, yorder=2.0),
+        "ws_g_y3": lambda: _ws(g, yorder=3.0),
+        "ws_g_y4": lambda: _ws(g, yorder=4.0),
+        "ws_v7_t0": lambda: _ws(v7, yorder=5.0, ypos=0.0),
+        "ws_v7_t1": lambda: _ws(v7, yorder=5.0, ypos=1.0),
+        "ws_v7_t3": lambda: _ws(v7, yorder=5.0, ypos=3.0),
+        "ws_v7_t16": lambda: _ws(v7, yorder=5.0, ypos=16.0),
+        "ws_v6_noholder": lambda: _ws([[1] * 6 for _ in range(3)],
+                                      holder=3.0),
+        "ws_v6_noholder_y3": lambda: _ws(g, holder=3.0, yorder=3.0),
+    }
+
+
+def t1_exit_stg_drain() -> bytes:
+    """exit_drain_basic: warp 0 issues 4x16-sector lane STGs before EXIT,
+    warp 1 issues none; only warp 0 drains at EXIT until store_drain."""
+    s = Seg(1, 2)
+    node = _lifecycle_node(s, {4: 8.0, 5: 7.0}, None)
+    s.uses.append(init_use(node, 25))
+    _mem_leaf(s)
+    stg = s.template("STG")
+    f = s.template("FILL")
+    ex = s.template("EXIT", control=5)
+    w0_insts = []
+    for i in range(4):
+        macc = len(s.macc)
+        s.macc.append((len(s.msec), 16, 0x40, 0, 0, 0, 0, 0))
+        for j in range(16):
+            s.msec.append((i * 0x800 + j * 128, 0xFFFFFFFF, 0xFFFFFFFF))
+        w0_insts.append((stg, None, macc))
+    first0 = len(s.inst)
+    for req, sem, macc in w0_insts:
+        s.instance(req, sem, macc)
+    s.instance(ex)
+    s.warps.append((0, 0, 0, 0, first0, 5))
+    s.warp(0, 1, 1, [(f, None), (ex, None)])
+    _pl_code(s, {4: 0x1040, 5: 0x2000, 6: 0x2010})
+    s.cta(0, 0, 0, 2, 0)
+    return container(s.build())
+
+
+def t1_exit_stg_hidden_by_alu() -> bytes:
+    """exit_drain_basic: ALU delay longer than store_drain hides STG exit drain."""
+    s = Seg(1, 1)
+    node = _lifecycle_node(s, {4: 8.0, 5: 7.0}, None)
+    s.uses.append(init_use(node, 25))
+    _mem_leaf(s)
+    stg = s.template("STG")
+    f15 = s.template("FILL", control=15)
+    ex = s.template("EXIT", control=5)
+    first = len(s.inst)
+    for i in range(4):
+        macc = len(s.macc)
+        s.macc.append((len(s.msec), 16, 0x40, 0, 0, 0, 0, 0))
+        for j in range(16):
+            s.msec.append((i * 0x800 + j * 128, 0xFFFFFFFF, 0xFFFFFFFF))
+        s.instance(stg, None, macc)
+    for _ in range(6):
+        s.instance(f15)
+    s.instance(ex)
+    s.warps.append((0, 0, 0, 0, first, 11))
+    _pl_code(s, {10: 0x10a0})
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def t1_exit_utmastg_wg_scope() -> bytes:
+    """exit_drain_basic: 4 warps in 1 warpgroup; warp 0 issues UTMASTG +
+    UTMACMDFLUSH and all 4 hit EXIT without DEPBAR; only warp 0 drains."""
+    s = Seg(1, 4)
+    node = _lifecycle_node(s, {4: 8.0, 5: 7.0}, None)
+    s.uses.append(init_use(node, 25))
+    utmastg = s.template(
+        "UTMASTG", timing=((TK_TMA_COMPLETE, {0: 80.0, 1: 1.0}),))
+    flush = s.template("UTMACMDFLUSH")
+    f = s.template("FILL")
+    ex = s.template("EXIT", control=5)
+    s.warp(0, 0, 0,
+           [(utmastg, s.semantic(BULK_ISSUE, fields=(0, 0, 1024))),
+            (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+            (ex, None)])
+    for k in range(1, 4):
+        s.warp(0, k, k,
+               [(f, None),
+                (flush, s.semantic(BULK_COMMIT, fields=(0, 0))),
+                (ex, None)])
+    addrs = {0: 0x1000, 1: 0x1010, 2: 0x1020}
+    for k in range(1, 4):
+        base = 3 * k
+        addrs[base] = 0x2000
+        addrs[base + 1] = 0x2010
+        addrs[base + 2] = 0x2020
+    _pl_code(s, addrs)
+    s.cta(0, 0, 0, 4, 0)
+    return container(s.build())
+
+
+def _t2_bar_pair(s: Seg):
+    bar = s.template(
+        "BAR", control=6, flags=512,
+        timing=((TK_CTA_REL, {0: 14.0, 1: 1.0, 16: 2.0, 21: 5.0}),))
+    ldc = s.template("LDC", control=1, svc={1: 1.0, 2: 1.0})
+    sema = s.semantic(CTA_WAIT, flags=ALSO_ARRIVES, fields=(0, 0, 0))
+    return bar, ldc, sema
+
+
+def t2_ctabar_sim_w4() -> bytes:
+    """Topic 2: 4 warps on 4 SMSPs arrive at t=0 -> per-CTA arrival
+    server (s=2.0, base=14.0) releases at 6+14=20; DEFER_BLOCKING
+    splits 4 wait + 15 barrier on 0x1010 per warp."""
+    s = Seg(1, 4)
+    bar, ldc, sema = _t2_bar_pair(s)
+    addrs = {}
+    for k in range(4):
+        b = len(s.inst)
+        s.warp(0, k, k, [(bar, sema), (ldc, None)])
+        addrs[b] = 0x1000
+        addrs[b + 1] = 0x1010
+    _pl_code(s, addrs)
+    s.cta(0, 0, 0, 4, 0)
+    return container(s.build())
+
+
+def t2_ctabar_late_w4() -> bytes:
+    """Topic 2: 3 warps arrive at t=0, warp 3 fills 50 cycles -> late
+    warp waits 4 control_floor + 9 cta_barrier (flat 14-5)."""
+    s = Seg(1, 4)
+    f = s.template("FILL")
+    bar, ldc, sema = _t2_bar_pair(s)
+    addrs = {}
+    for k in range(3):
+        b = len(s.inst)
+        s.warp(0, k, k, [(bar, sema), (ldc, None)])
+        addrs[b] = 0x1000
+        addrs[b + 1] = 0x1010
+    b3 = len(s.inst)
+    s.warp(0, 3, 3, fills(f, 50) + [(bar, sema), (ldc, None)])
+    addrs[b3 + 50] = 0x2000
+    addrs[b3 + 51] = 0x2010
+    _pl_code(s, addrs)
+    s.cta(0, 0, 0, 4, 0)
+    return container(s.build())
+
+
+def t2_ctabar_split_w4() -> bytes:
+    """Topic 2: 2 early warps at t=0, 2 late warps at t=50 -> late server
+    starts at 50, 52 -> release at 66 (11 barrier/warp after 4 wait)."""
+    s = Seg(1, 4)
+    f = s.template("FILL")
+    bar, ldc, sema = _t2_bar_pair(s)
+    addrs = {}
+    for k in range(2):
+        b = len(s.inst)
+        s.warp(0, k, k, [(bar, sema), (ldc, None)])
+        addrs[b] = 0x1000
+        addrs[b + 1] = 0x1010
+    for k in (2, 3):
+        b = len(s.inst)
+        s.warp(0, k, k, fills(f, 50) + [(bar, sema), (ldc, None)])
+        addrs[b + 50] = 0x2000
+        addrs[b + 51] = 0x2010
+    _pl_code(s, addrs)
+    s.cta(0, 0, 0, 4, 0)
+    return container(s.build())
+
+
+def t2_ctabar_two_ctas() -> bytes:
+    """Topic 2: 2 CTAs on same SM have independent arrival servers."""
+    s = Seg(2, 8)
+    bar, ldc, sema = _t2_bar_pair(s)
+    addrs = {}
+    for c in range(2):
+        for k in range(4):
+            b = len(s.inst)
+            s.warp(c, k, 4 * c + k, [(bar, sema), (ldc, None)])
+            addrs[b] = 0x1000 * (c + 1)
+            addrs[b + 1] = 0x1000 * (c + 1) + 0x10
+    _pl_code(s, addrs)
+    s.cta(0, 0, 0, 4, 0)
+    s.cta(1, 0, 0, 4, 4)
+    return container(s.build())
+
+
+def _t3_fence_wb(s: Seg, sbw: int = 2):
+    return s.template(
+        "FENCE.VIEW.ASYNC.S", control=1, scoreboard_write=sbw,
+        timing=((TK_FENCE_DRAIN, {0: 0.0, 1: 1.0, 16: 1.0}),),
+        svc={1: 22.0, 2: 22.0})
+
+
+def _t3_membar(s: Seg, lat: float = 8.0):
+    return s.template(
+        "MEMBAR.ALL.CTA", control=6,
+        timing=((TK_FENCE_DRAIN, {0: 0.0, 1: 1.0, 16: 1.0}),),
+        svc={1: lat, 2: lat})
+
+
+def t3_fence_wb_sep() -> bytes:
+    """Topic 3: FENCE.VIEW.ASYNC.S (wb=2, lat=22, st=1) followed by 25 FILLs
+    then BAR.SYNC (wt=0x4) then FILL -> 0 stall on FILLs and 0 on BAR."""
+    s = Seg(1, 1)
+    fen = _t3_fence_wb(s, sbw=2)
+    f = s.template("FILL")
+    bar = s.template("BAR.SYNC", scoreboard_wait_mask=0x4)
+    insts = [(fen, s.semantic(DESC_VIS, fields=(5,)))] + fills(f, 25) + [
+        (bar, None), (f, None)]
+    addrs = {0: 0x1000}
+    for i in range(1, 26):
+        addrs[i] = 0x1010
+    addrs[26] = 0x1020
+    addrs[27] = 0x1030
+    s.warp(0, 0, 0, insts)
+    _pl_code(s, addrs)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def t3_fence_cta_nonclearing() -> bytes:
+    """Topic 3: 3 warps in 1 CTA; warp 2 emits 4 STS (40 cyc total SMEM);
+    warp 0 and warp 1 both emit clean MEMBAR (lat=8) + FENCE (wb=2, lat=22) +
+    VIADD + BAR.SYNC (wt=0x4).  Neither MEMBAR nor warp 0's FENCE clears
+    warp 2's CTA-wide SMEM frontier, so BOTH warp 0 and warp 1 BARs wait 52 cyc."""
+    s = Seg(1, 3)
+    st = s.template("STS", timing=((6, {0: 10.0, 1: 1.0}),))
+    mb = _t3_membar(s, 8.0)
+    fen = _t3_fence_wb(s, sbw=2)
+    viadd = s.template("VIADD")
+    bar = s.template("BAR.SYNC", scoreboard_wait_mask=0x4)
+    f = s.template("FILL")
+    fsema = s.semantic(DESC_VIS, fields=(5,))
+    addrs = {}
+    for k in (0, 1):
+        base = 0x1000 * (k + 1)
+        b = len(s.inst)
+        s.warp(0, k, k, [(mb, None), (fen, fsema), (viadd, None),
+                         (bar, None), (f, None)])
+        for j in range(5):
+            addrs[b + j] = base + 0x10 * j
+    b2 = len(s.inst)
+    for _ in range(4):
+        s.instance(st, None, _sts(s, 16))
+    s.instance(f)
+    s.warps.append((0, 2, 2, 2, b2, 5))
+    for j in range(5):
+        addrs[b2 + j] = 0x3000 + 0x10 * j
+    _pl_code(s, addrs)
+    s.cta(0, 0, 0, 3, 0)
+    return container(s.build())
+
+
+def t3_fence_sm_serialize() -> bytes:
+    """Topic 3: 4 warps on 1 SM issue clean FENCE.VIEW.ASYNC.S (wb=2, lat=22,
+    service_interval_cycles=1.0) + VIADD + BAR.SYNC (wt=0x4) -> BAR issue staggers
+    22, 23, 24, 25 (total 86 barrier:FENCE.VIEW.ASYNC.S cycles)."""
+    s = Seg(1, 4)
+    fen = _t3_fence_wb(s, sbw=2)
+    viadd = s.template("VIADD")
+    bar = s.template("BAR.SYNC", scoreboard_wait_mask=0x4)
+    f = s.template("FILL")
+    fsema = s.semantic(DESC_VIS, fields=(5,))
+    addrs = {}
+    for k in range(4):
+        b = len(s.inst)
+        s.warp(0, k, k, [(fen, fsema), (viadd, None), (bar, None), (f, None)])
+        addrs[b] = 0x1000
+        addrs[b + 1] = 0x1010
+        addrs[b + 2] = 0x1020
+        addrs[b + 3] = 0x1030
+    _pl_code(s, addrs)
+    s.cta(0, 0, 0, 4, 0)
+    return container(s.build())
+
+
+def t3_membar_subsumes_sts_rbar() -> bytes:
+    """Topic 3: 2 STS (rb=1, SM accept 40 cyc -> accept_start=40, end=80)
+    then MEMBAR.ALL.CTA (lat=8, st=6) then NOP (wt=0x3f).  MEMBAR subsumes
+    the earlier STS read barrier so NOP reports 0 barrier:STS:read and 80
+    control:membar:MEMBAR.ALL.CTA."""
+    s = Seg(1, 1)
+    st = s.template("STS", scoreboard_read=1, timing=((6, {0: 40.0, 1: 1.0}),))
+    mb = _t3_membar(s, 8.0)
+    nop = s.template("NOP", scoreboard_wait_mask=0x3f)
+    f = s.template("FILL")
+    first = len(s.inst)
+    s.instance(st, None, _sts(s, 16))
+    s.instance(st, None, _sts(s, 16))
+    s.instance(mb)
+    s.instance(nop)
+    s.instance(f)
+    s.warps.append((0, 0, 0, 0, first, 5))
+    _pl_code(s, {0: 0x1000, 1: 0x1000, 2: 0x1010, 3: 0x1020, 4: 0x1030})
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def _t4_wq_row(r: float, is_global: int, sm_st: float = 0.0, qd: int = 10,
+               sl: float = 5.5, sir: float = 0.5, res: float = 0.0,
+               read_after: float = 0.0):
+    return ((TK_WARP_QUEUE, {
+        1: 1.0, 23: float(qd), 24: r, 25: sl, 26: sir,
+        27: float(is_global), 28: 0.0, 29: sm_st, 30: 52.0,
+        31: res, 39: read_after,
+    }),)
+
+
+def t4_ldsm_sts_queue() -> bytes:
+    """Topic 4: 10 STS + 1 LDSM.x4 + reader. LDSM waits on warp_queue:mio behind
+    STS (11 cyc) and releases at 118.5; res=20.0 -> reader stalls 117 cyc."""
+    s = Seg(1, 1)
+    st = s.template("STS", timing=_t4_wq_row(10.0, 0, sm_st=4.0), control=1)
+    ldsm = s.template("LDSM", timing=_t4_wq_row(8.0, 0, sm_st=4.0, res=20.0),
+                      dst=[1], scoreboard_write=0, control=2)
+    rd = s.template("IADD3", src=[1], scoreboard_wait_mask=0x1, control=1)
+    f = s.template("FILL")
+    first = len(s.inst)
+    for k in range(10):
+        s.instance(st, None, _wq_access(s, 0x41, k))
+    s.instance(ldsm, None, _wq_access(s, 0x1, 10))
+    s.instance(rd)
+    s.instance(f)
+    s.warps.append((0, 0, 0, 0, first, 13))
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def t4_s2r_sts_queue() -> bytes:
+    """Topic 4: 10 STS + S2R + SHF. S2R releases at 112.5 behind STS; res=14.7
+    -> SHF stalls 106 cyc on barrier:S2R and S2R waits 11 cyc on warp_queue:mio."""
+    s = Seg(1, 1)
+    st = s.template("STS", timing=_t4_wq_row(10.0, 0, sm_st=4.0), control=1)
+    s2r = s.template("S2R", timing=_t4_wq_row(2.0, 0, sm_st=2.0, res=14.7),
+                     dst=[1], scoreboard_write=0, control=2)
+    rd = s.template("SHF", src=[1], scoreboard_wait_mask=0x1, control=1)
+    f = s.template("FILL")
+    first = len(s.inst)
+    for k in range(10):
+        s.instance(st, None, _wq_access(s, 0x41, k))
+    s.instance(s2r)
+    s.instance(rd)
+    s.instance(f)
+    s.warps.append((0, 0, 0, 0, first, 13))
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def t4_ldgsts_rb_queue() -> bytes:
+    """Topic 4: single LDGSTS with read_after_release_cycles=0.5 holds sbr=1
+    until ceil(11.5 + 0.5)=12 -> VIADD at t=1 waits 11 cyc barrier:LDGSTS:read;
+    also tests 12 LDGSTS queuing on warp_queue:lg."""
+    s = Seg(1, 1)
+    ldg = s.template("LDGSTS",
+                     timing=_t4_wq_row(4.0, 1, sm_st=4.0, read_after=0.5),
+                     scoreboard_read=1, control=2)
+    viadd = s.template("VIADD", scoreboard_wait_mask=0x2, control=1)
+    f = s.template("FILL")
+    first = len(s.inst)
+    s.instance(ldg, None, _wq_access(s, 0xC0, 0))
+    s.instance(viadd)
+    s.instance(f)
+    s.warps.append((0, 0, 0, 0, first, 3))
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def t4_tma_queue_rb() -> bytes:
+    """Topic 4: UTMALDG (qd=3, sl=2.0, sir=0, r=6.0, read_after=3.0) holds rb=1
+    until cycle 11 -> UIADD3 after 1 NOP waits 9 cyc barrier:UTMALDG:read."""
+    s = Seg(1, 1)
+    tma = s.template("UTMALDG",
+                     timing=_t4_wq_row(6.0, 0, sm_st=0.0, qd=3, sl=2.0,
+                                       sir=0.0, read_after=3.0),
+                     scoreboard_read=1, control=1)
+    nop = s.template("NOP", control=1)
+    uiadd = s.template("UIADD3", scoreboard_wait_mask=0x2, control=1)
+    f = s.template("FILL")
+    s.warp(0, 0, 0, [(tma, None), (nop, None), (uiadd, None), (f, None)])
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def t4_tmast_cmd_queue_backpressure() -> bytes:
+    """Topic 4: 6 UTMASTG + UTMACMDFLUSH with qd=3, sl=2.0, sir=0, r=6.0 (spaced
+    as mt.tmast.k6.b1k: #0 at t=0, 7 NOPs, #1 at t=8, 2 NOPs, #2..#5, FLUSH)
+    stalls 1 + 5 + 5 = 11 cycles of warp_queue:mio."""
+    s = Seg(1, 1)
+    ustg = s.template("UTMASTG",
+                      timing=_t4_wq_row(6.0, 0, sm_st=0.0, qd=3, sl=2.0,
+                                        sir=0.0, read_after=3.0),
+                      control=1)
+    fl = s.template("UTMACMDFLUSH",
+                    timing=_t4_wq_row(6.0, 0, sm_st=0.0, qd=3, sl=2.0,
+                                      sir=0.0, read_after=0.0),
+                    control=1)
+    nop = s.template("NOP", control=1)
+    f = s.template("FILL")
+    seq = [(ustg, None)] + [(nop, None)] * 7 + [(ustg, None)] + [(nop, None)] * 2 + [
+        (ustg, None), (ustg, None), (ustg, None), (ustg, None), (fl, None), (f, None)
+    ]
+    s.warp(0, 0, 0, seq)
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
+def t4_pred_off_lds_queue() -> bytes:
+    """Topic 4: 10 STS followed by predicated_on=0 LDS (sm_st=0, res=0, read=0)
+    -> predicated-off LDS still checks qd=10 and stalls 2 cyc on warp_queue:mio."""
+    s = Seg(1, 1)
+    st = s.template("STS", timing=_t4_wq_row(4.0, 0, sm_st=1.0), control=1)
+    plds = s.template("LDS", timing=_t4_wq_row(2.0, 0, sm_st=0.0), control=1)
+    f = s.template("FILL")
+    first = len(s.inst)
+    for k in range(10):
+        s.instance(st, None, _wq_access(s, 0x41, k))
+    s.instance(plds, None, _wq_access(s, 0x1, 10))
+    s.instance(f)
+    s.warps.append((0, 0, 0, 0, first, 12))
+    _pl_code(s)
+    s.cta(0, 0, 0, 1, 0)
+    return container(s.build())
+
+
 FIXTURES.update(_wq_fixtures())
+FIXTURES.update(_ws_fixtures())
+FIXTURES.update({
+    "t1_exit_stg_drain": t1_exit_stg_drain,
+    "t1_exit_stg_hidden_by_alu": t1_exit_stg_hidden_by_alu,
+    "t1_exit_utmastg_wg_scope": t1_exit_utmastg_wg_scope,
+    "t2_ctabar_sim_w4": t2_ctabar_sim_w4,
+    "t2_ctabar_late_w4": t2_ctabar_late_w4,
+    "t2_ctabar_split_w4": t2_ctabar_split_w4,
+    "t2_ctabar_two_ctas": t2_ctabar_two_ctas,
+    "t3_fence_wb_sep": t3_fence_wb_sep,
+    "t3_fence_cta_nonclearing": t3_fence_cta_nonclearing,
+    "t3_fence_sm_serialize": t3_fence_sm_serialize,
+    "t3_membar_subsumes_sts_rbar": t3_membar_subsumes_sts_rbar,
+    "t4_ldsm_sts_queue": t4_ldsm_sts_queue,
+    "t4_s2r_sts_queue": t4_s2r_sts_queue,
+    "t4_ldgsts_rb_queue": t4_ldgsts_rb_queue,
+    "t4_tma_queue_rb": t4_tma_queue_rb,
+    "t4_tmast_cmd_queue_backpressure": t4_tmast_cmd_queue_backpressure,
+    "t4_pred_off_lds_queue": t4_pred_off_lds_queue,
+})
 
 
 def main() -> None:

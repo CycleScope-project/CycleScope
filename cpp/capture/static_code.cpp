@@ -79,9 +79,25 @@ Parsed parse_operands(const std::string &sass) {
   p.opcode = head;
   p.operands = ops;
   const auto tokens = split_commas(ops);
+  // OP Pd|PT, Rd, ...: the register behind the predicate is the
+  // destination (SHFL, ATOM / ATOMG, LOP3 with a predicate output)
+  bool pred_first = false;
+  if (tokens.size() >= 2) {
+    static const std::regex pred_only("P\\d+|PT");
+    static const std::regex gpr_only("R\\d+");
+    const std::string root = head.substr(0, head.find('.'));
+    const std::string t1 = tokens[1].substr(0, tokens[1].find('.'));
+    pred_first = std::regex_match(tokens[0], pred_only) &&
+                 (root == "SHFL" || root == "ATOM" || root == "ATOMG" ||
+                  root == "LOP3") &&
+                 tokens[1].find('[') == std::string::npos &&
+                 std::regex_match(t1, gpr_only);
+  }
   for (std::size_t i = 0; i < tokens.size(); ++i) {
     const auto regs = regs_in(tokens[i]);
     if (i == 0 && tokens[i].find('[') == std::string::npos)
+      p.dests.insert(p.dests.end(), regs.begin(), regs.end());
+    else if (i == 1 && pred_first)
       p.dests.insert(p.dests.end(), regs.begin(), regs.end());
     else
       p.srcs.insert(p.srcs.end(), regs.begin(), regs.end());
@@ -132,6 +148,14 @@ std::string space_for(const std::string &root) {
 }
 
 }  // namespace
+
+void parse_register_roles(const std::string &sass,
+                          std::vector<std::string> &dests,
+                          std::vector<std::string> &srcs) {
+  const Parsed p = parse_operands(sass);
+  dests = p.dests;
+  srcs = p.srcs;
+}
 
 std::string opcode_root(const std::string &opcode) {
   std::string text = strip(opcode);

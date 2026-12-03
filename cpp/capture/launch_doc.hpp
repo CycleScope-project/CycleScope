@@ -55,7 +55,8 @@ struct LaunchDocInput {
   std::optional<std::vector<std::vector<int64_t>>> sampled_clusters;
   std::int64_t smem_static = 0, smem_dynamic = 0, regs = 0;
   std::optional<std::int64_t> occupancy_blocks_per_sm,
-      occupancy_active_clusters, function_prior_launches;
+      occupancy_active_clusters, function_prior_launches,
+      function_code_bytes;
   // device.json
   std::optional<std::int64_t> sm_count, l2_bytes;
   std::optional<std::int64_t> occupancy_ncu;  // min ncu limit_* override

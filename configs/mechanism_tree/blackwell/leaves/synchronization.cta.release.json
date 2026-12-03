@@ -7,25 +7,29 @@
      "kind": "linear",
      "points": [
       [
+       1,
+       14.0
+      ],
+      [
        4,
-       16.0
+       14.0
       ],
       [
        8,
-       16.62
-      ],
-      [
-       12,
-       16.0
+       14.0
       ],
       [
        16,
-       16.0
+       14.0
+      ],
+      [
+       32,
+       14.0
       ]
      ]
     },
     "sources": [
-     "barrier_release.b300.r3"
+     "cta_barrier_release.b300.v1"
     ]
    },
    "enabled": {
@@ -35,6 +39,15 @@
     },
     "sources": [
      "barrier_release.b300.r3"
+    ]
+   },
+   "service_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "cta_barrier_release.b300.v1"
     ]
    },
    "defer_stop_distance_cycles": {

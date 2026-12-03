@@ -1,5 +1,1773 @@
 {
- "instruction.warp_queue.root/operation_class=LDG": {
+ "instruction.warp_queue.root/predicated_on=0/operation_class=STS": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=LDS": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=SHFL.IDX": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=SHFL.BFLY": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=LDG": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=STG": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=LDSM": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=STSM": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=S2R": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=LDGSTS": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=LDGDEPBAR": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=UTMALDG": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=UTMASTG": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=UTMAREDG": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=UBLKCP": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=UBLKRED": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=0/operation_class=UTMACMDFLUSH": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=LDG": {
   "fields": {
    "enabled": {
     "model": {
@@ -90,11 +1858,20 @@
     "sources": [
      "queue_basic.h100.v1"
     ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
    }
   },
   "scope": "warp"
  },
- "instruction.warp_queue.root/operation_class=LDS": {
+ "instruction.warp_queue.root/predicated_on=1/operation_class=LDS": {
   "fields": {
    "enabled": {
     "model": {
@@ -185,11 +1962,20 @@
     "sources": [
      "queue_basic.h100.v1"
     ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
    }
   },
   "scope": "warp"
  },
- "instruction.warp_queue.root/operation_class=SHFL.BFLY": {
+ "instruction.warp_queue.root/predicated_on=1/operation_class=SHFL.BFLY": {
   "fields": {
    "enabled": {
     "model": {
@@ -280,11 +2066,20 @@
     "sources": [
      "queue_basic.h100.v1"
     ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
    }
   },
   "scope": "warp"
  },
- "instruction.warp_queue.root/operation_class=SHFL.IDX": {
+ "instruction.warp_queue.root/predicated_on=1/operation_class=SHFL.IDX": {
   "fields": {
    "enabled": {
     "model": {
@@ -375,11 +2170,20 @@
     "sources": [
      "queue_basic.h100.v1"
     ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
    }
   },
   "scope": "warp"
  },
- "instruction.warp_queue.root/operation_class=STG/width_bytes=0-4": {
+ "instruction.warp_queue.root/predicated_on=1/operation_class=STG/width_bytes=0-4": {
   "fields": {
    "enabled": {
     "model": {
@@ -470,11 +2274,20 @@
     "sources": [
      "queue_basic.h100.v1"
     ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
    }
   },
   "scope": "warp"
  },
- "instruction.warp_queue.root/operation_class=STG/width_bytes=5-8": {
+ "instruction.warp_queue.root/predicated_on=1/operation_class=STG/width_bytes=5-8": {
   "fields": {
    "enabled": {
     "model": {
@@ -565,11 +2378,20 @@
     "sources": [
      "queue_basic.h100.v1"
     ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
    }
   },
   "scope": "warp"
  },
- "instruction.warp_queue.root/operation_class=STG/width_bytes=9-4294967295": {
+ "instruction.warp_queue.root/predicated_on=1/operation_class=STG/width_bytes=9-4294967295": {
   "fields": {
    "enabled": {
     "model": {
@@ -660,11 +2482,20 @@
     "sources": [
      "queue_basic.h100.v1"
     ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
    }
   },
   "scope": "warp"
  },
- "instruction.warp_queue.root/operation_class=STS/width_bytes=0-4": {
+ "instruction.warp_queue.root/predicated_on=1/operation_class=STS/width_bytes=0-4": {
   "fields": {
    "enabled": {
     "model": {
@@ -755,11 +2586,20 @@
     "sources": [
      "queue_basic.h100.v1"
     ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
    }
   },
   "scope": "warp"
  },
- "instruction.warp_queue.root/operation_class=STS/width_bytes=5-8": {
+ "instruction.warp_queue.root/predicated_on=1/operation_class=STS/width_bytes=5-8": {
   "fields": {
    "enabled": {
     "model": {
@@ -850,11 +2690,20 @@
     "sources": [
      "queue_basic.h100.v1"
     ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
    }
   },
   "scope": "warp"
  },
- "instruction.warp_queue.root/operation_class=STS/width_bytes=9-4294967295": {
+ "instruction.warp_queue.root/predicated_on=1/operation_class=STS/width_bytes=9-4294967295": {
   "fields": {
    "enabled": {
     "model": {
@@ -944,6 +2793,1783 @@
     },
     "sources": [
      "queue_basic.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=LDSM/matrix_count=0-1": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 20.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 1.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=STSM/matrix_count=0-1": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 4.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 1.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=LDSM/matrix_count=2-2": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 4.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 20.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=STSM/matrix_count=2-2": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 8.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 4.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=LDSM/matrix_count=3-4294967295": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 8.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 20.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 4.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=STSM/matrix_count=3-4294967295": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 10.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 4.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=S2R": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 14.7
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=LDGSTS/width_bytes=0-4": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 4.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 1.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=LDGSTS/width_bytes=5-8": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 4.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=LDGSTS/width_bytes=9-4294967295": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 4.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 4.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=LDGDEPBAR": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 10
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 5.5
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=UTMALDG": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 3.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=UTMASTG": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 3.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=UTMAREDG": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 3.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=UBLKCP": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 3.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=UBLKRED": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 3.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   }
+  },
+  "scope": "warp"
+ },
+ "instruction.warp_queue.root/predicated_on=1/operation_class=UTMACMDFLUSH": {
+  "fields": {
+   "enabled": {
+    "model": {
+     "kind": "constant",
+     "value": 1
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "has_chain_turn": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "is_global_entry": {
+    "model": {
+     "kind": "constant",
+     "value": 0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "queue_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 3
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "read_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "release_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 6.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "result_after_release_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_depth_count": {
+    "model": {
+     "kind": "constant",
+     "value": 52
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "sm_start_interval_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_interval_ratio": {
+    "model": {
+     "kind": "constant",
+     "value": 0.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
+    ]
+   },
+   "start_latency_cycles": {
+    "model": {
+     "kind": "constant",
+     "value": 2.0
+    },
+    "sources": [
+     "mio_tma_queue.h100.v1"
     ]
    }
   },

@@ -694,7 +694,10 @@ SemRow d_nanosleep(const StaticInfo &st, const DynOps &d,
   // last polled mbarrier's awaited phase completes
   const auto opc = upper(st.opcode);
   const bool syncs = opc.find(".SYNCS") != std::string::npos;
-  auto r = row(SemKind::nanosleep, syncs ? SEMA_FLAG_SYNCS : 0);
+  int flags = syncs ? SEMA_FLAG_SYNCS : 0;
+  if (syncs && d.active_mask != 0 && d.active_mask != 0xFFFFFFFFu)
+    flags |= SEMA_FLAG_DIVERGED;
+  auto r = row(SemKind::nanosleep, flags);
   r.fields["requested_ns"] = first_op(d, {"requested_ns", "ns"}, 0);
   return r;
 }

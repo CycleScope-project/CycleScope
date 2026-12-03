@@ -21,6 +21,9 @@
   "enabled": {
    "kind": "constant"
   },
+  "service_interval_cycles": {
+   "kind": "constant"
+  },
   "defer_stop_distance_cycles": {
    "kind": "constant"
   }

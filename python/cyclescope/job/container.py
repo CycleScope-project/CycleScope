@@ -13,7 +13,7 @@ from ..io.file_header import (
 from ..io.fixed_tables import Record, TableReader, TableWriter
 from . import segment_format as sf
 
-LNCH = Record("<9IIIIIQIIIIBBHII16s", (
+LNCH = Record("<9IIIIIQIIIIBBHII16sI", (
     "grid_x", "grid_y", "grid_z", "block_x", "block_y", "block_z",
     "cluster_x", "cluster_y", "cluster_z", "shared_static_bytes",
     "shared_dynamic_bytes", "registers_per_thread", "sm_count",
@@ -21,7 +21,7 @@ LNCH = Record("<9IIIIIQIIIIBBHII16s", (
     "function_prior_launches",
     "reference_sm_clock_khz", "reference_cache_control",
     "device_facts_present", "pad", "flags", "native_ctas_launched",
-    "device"))
+    "device", "function_code_bytes"))
 SEGD = Record("<IIQQII32s", (
     "segment", "cluster_id", "byte_offset", "byte_length", "cta_base",
     "cta_count", "segment_sha256"))
@@ -60,8 +60,9 @@ def _container_head(launch: dict, seg_meta: list[tuple[dict, int, bytes]],
     device = launch.get("device", b"")
     if isinstance(device, str):
         device = device.encode()
-    lnch_w.append(tuple(launch.get(f, 0) for f in LNCH.fields[:-1])
-                  + (device[:15].ljust(16, b"\0"),))
+    lnch_w.append(tuple(launch.get(f, 0) for f in LNCH.fields[:-2])
+                  + (device[:15].ljust(16, b"\0"),
+                     launch.get("function_code_bytes", 0) or 0))
     for meta, _n, _d in seg_meta[1:]:
         for key in ("tree_digest", "program_digest", "converter_digest"):
             if meta[key] != seg_meta[0][0][key]:
@@ -324,7 +325,7 @@ def build_container_from_dir(src_dir, out_path) -> Path:
         if isinstance(dims, (list, tuple)) and len(dims) == 3:
             launch[f"{prefix}_x"], launch[f"{prefix}_y"], \
                 launch[f"{prefix}_z"] = (int(d) for d in dims)
-    for field in LNCH.fields[:-1]:
+    for field in LNCH.fields[:-2]:
         if field in launch and not isinstance(launch[field], int):
             try:
                 launch[field] = int(launch[field])

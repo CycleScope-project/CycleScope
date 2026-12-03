@@ -364,10 +364,13 @@ std::uint64_t MemoryHierarchy::load(std::uint32_t sm, std::uint64_t now,
                                     std::size_t phantom_sectors,
                                     bool local) {
   if (cfg_.store_orders_loads && ordered) {
-    // in-order SM load/store unit: this load starts only after the
-    // store port has drained the store sectors issued before it
+    // in-order SM load/store unit: this load starts only after
+    // earlier synchronous LSU stores have drained from the store port
+    // (excludes async TMA/bulk stores, load_after_tma_store v1)
     const std::uint64_t drain =
-        static_cast<std::uint64_t>(std::ceil(port_sl2_[sm].busy_until));
+        sm < lsu_store_busy_until_.size()
+            ? static_cast<std::uint64_t>(std::ceil(lsu_store_busy_until_[sm]))
+            : 0;
     if (drain > now) {
       ++tele.ordered_load_waits;
       tele.ordered_load_wait_cycles += drain - now;
@@ -946,7 +949,9 @@ std::uint64_t MemoryHierarchy::store(std::uint32_t sm, std::uint64_t now,
                                      std::uint64_t address0,
                                      std::uint64_t* fill_done_out,
                                      double cost_ratio, bool lane_store,
-                                     bool merged) {
+                                     bool merged, bool tma,
+                                     std::uint64_t* accept_out,
+                                     std::uint64_t* drain_out) {
   double when = static_cast<double>(now);
   if (atomic) {
     ++tele.atomics;
@@ -1084,22 +1089,32 @@ std::uint64_t MemoryHierarchy::store(std::uint32_t sm, std::uint64_t now,
   // the store port (other store kinds keep the 1-cycle floor)
   if (merged) {
     if (fill_done_out) *fill_done_out = fill_done;
-    return static_cast<std::uint64_t>(std::ceil(accept)) +
-        static_cast<std::uint64_t>(cfg_.store_l2_latency);
+    const auto acc = static_cast<std::uint64_t>(std::ceil(accept));
+    if (accept_out) *accept_out = acc;
+    if (drain_out) *drain_out = acc;
+    return acc + static_cast<std::uint64_t>(cfg_.store_l2_latency);
   }
   const double s_floor =
       lane_store ? std::max(1.0, cfg_.store_l2_issue_interval) : 1.0;
   if (occ > 0.0 && occ < s_floor)
     port_sl2_[sm].busy_until += s_floor - occ;
+  if (!tma) {
+    if (sm >= lsu_store_busy_until_.size())
+      lsu_store_busy_until_.resize(sm + 1, 0.0);
+    lsu_store_busy_until_[sm] =
+        std::max(lsu_store_busy_until_[sm], port_sl2_[sm].busy_until);
+  }
   // rule S: the request drains from this SM's store buffer when its
   // last sector has left the shared L2-write service and this SM's
   // store port (whichever is later)
-  if (!atomic)
-    store_drain_[sm].push_back(static_cast<std::uint64_t>(
-        std::ceil(std::max(when + x_max, port_end))));
+  const std::uint64_t drain_at = static_cast<std::uint64_t>(
+      std::ceil(std::max(when + x_max, port_end)));
+  if (!atomic) store_drain_[sm].push_back(drain_at);
   if (fill_done_out) *fill_done_out = fill_done;
-  return static_cast<std::uint64_t>(std::ceil(accept)) +
-      static_cast<std::uint64_t>(cfg_.store_l2_latency);
+  const auto acc = static_cast<std::uint64_t>(std::ceil(accept));
+  if (accept_out) *accept_out = acc;
+  if (drain_out) *drain_out = drain_at;
+  return acc + static_cast<std::uint64_t>(cfg_.store_l2_latency);
 }
 
 std::uint64_t MemoryHierarchy::store_issue_block(
@@ -1118,6 +1133,13 @@ std::uint64_t MemoryHierarchy::store_issue_block(
 // a bank != 0 line whose 256 B block the GPC has never fetched also
 // pays the block fetch.  Telemetry counts the miss exactly once:
 // `count` is the caller's first-evaluation flag.
+void MemoryHierarchy::set_const_launch_hold(std::uint32_t sm,
+                                            std::uint64_t ready) {
+  if (sm >= const_launch_hold_ready_.size())
+    const_launch_hold_ready_.resize(sm + 1, 0);
+  const_launch_hold_ready_[sm] = ready;
+}
+
 std::uint64_t MemoryHierarchy::const_paths_fill(
     std::uint32_t sm, std::uint32_t path, std::uint64_t now,
     std::uint64_t address, std::uint64_t line, std::uint64_t gpc,
@@ -1125,13 +1147,22 @@ std::uint64_t MemoryHierarchy::const_paths_fill(
     std::uint8_t* hit_kind, bool count) {
   std::uint64_t block_ready = now;
   bool fetched = false;
-  if ((address >> 32) != 0 && cfg_.const_block_bytes) {
+  const std::uint64_t bank = address >> 32;
+  const bool bank0_blocks =
+      bank == 0 && cfg_.const_bank0_block_fetch >= 0.0 &&
+      cfg_.const_bank0_preload_code_bytes &&
+      cfg_.const_code_span_bytes > cfg_.const_bank0_preload_code_bytes;
+  // constant_bank2 v1 (h100 + b300): compiler constant bank 2 (.nv.constant2)
+  // is preloaded at launch like bank 0 and does not pay 256 B block_fetch
+  // (nor h100 bank0_block_fetch on large code spans).
+  if (((bank != 0 && bank != 2) || bank0_blocks) && cfg_.const_block_bytes) {
     const std::uint64_t block = address / cfg_.const_block_bytes;
     auto& blocks = const_blocks_[gpc];
     const auto it = blocks.find(block);
     if (it == blocks.end()) {
-      block_ready =
-          now + static_cast<std::uint64_t>(cfg_.const_block_fetch);
+      const double fetch = bank0_blocks
+          ? cfg_.const_bank0_block_fetch : cfg_.const_block_fetch;
+      block_ready = now + static_cast<std::uint64_t>(fetch);
       blocks[block] = block_ready;
       fetched = true;
     } else if (it->second > now) {
@@ -1151,8 +1182,13 @@ std::uint64_t MemoryHierarchy::const_paths_fill(
              sm_warps != ~0ull &&
              sm_warps <= cfg_.const_few_warps_limit)
     first = cfg_.const_ufirst_few;
+  // constant_head v1: the fill starts no earlier than H[sm]
+  const std::uint64_t hold =
+      sm < const_launch_hold_ready_.size() ? const_launch_hold_ready_[sm]
+                                           : 0;
   std::uint64_t ready =
-      std::max(now, block_ready) + static_cast<std::uint64_t>(first);
+      std::max({now, block_ready, hold}) +
+      static_cast<std::uint64_t>(first);
   const std::uint64_t key = (std::uint64_t(sm) << 1) | path;
   const double interval =
       path ? cfg_.const_ufill_interval : cfg_.const_vfill_interval;

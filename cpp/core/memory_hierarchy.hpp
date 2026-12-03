@@ -120,6 +120,12 @@ struct MemoryConfig {
       const_vfill_interval = 0.0;
   double const_block_fetch = 0.0;
   std::uint64_t const_block_bytes = 0;
+  // K1: bank-0 blocks are demand-fetched when the launch's executed
+  // code span exceeds the preload threshold; both fields absent ->
+  // bank 0 keeps the pre-K1 no-block behaviour
+  double const_bank0_block_fetch = -1.0;
+  std::uint64_t const_bank0_preload_code_bytes = 0;
+  std::uint64_t const_code_span_bytes = 0;
   // h100 few-warps step (superseded C5): uniform first touch uses
   // this value when at most few_warps_limit warps are resident on
   // the SM at fill start; both fields absent -> always const_ufirst
@@ -130,6 +136,12 @@ struct MemoryConfig {
   // the SM holding a resident warp at fill start (0 = absent)
   std::uint64_t const_ufirst_min_smsps = 0;
   std::uint32_t const_smsps_per_sm = 0;
+  // constant_head v1 (h100): on an SM no constant fill starts before
+  // H[sm] (set_const_launch_hold), the first launch code line arrival
+  // + launch_code_hold cycles x clamp((function_code_bytes - min) /
+  // (full - min), 0, 1); the cycles field absent -> no hold
+  double const_launch_hold = 0.0;
+  std::uint64_t const_launch_hold_min = 0, const_launch_hold_full = 0;
   bool const_paths() const {
     return const_ufirst >= 0.0 && const_vfirst >= 0.0;
   }
@@ -268,13 +280,19 @@ class MemoryHierarchy {
   // issue-interval floor apply.  merged: the request is folded into
   // the pending write of its line (warp_queue S4 fast path): the L2
   // line state is updated but no write-service, store-port or store
-  // buffer occupancy is added
+  // buffer occupancy is added.  tma: async TMA/bulk store (uses
+  // port_sl2_ for throughput/port sharing, excluded from LSU
+  // store_orders_loads).  accept_out (optional): receives ceil(accept),
+  // the last sector's SM store-port acceptance cycle without
+  // store_l2_latency, used by lane STG read barriers (rbar_loaded v1).
   std::uint64_t store(std::uint32_t sm, std::uint64_t now,
                       const MemorySector* sectors, std::size_t n,
                       bool atomic, std::uint64_t address0,
                       std::uint64_t* fill_done = nullptr,
                       double cost_ratio = 1.0, bool lane_store = false,
-                      bool merged = false);
+                      bool merged = false, bool tma = false,
+                      std::uint64_t* accept_out = nullptr,
+                      std::uint64_t* drain_out = nullptr);
   // Constant-cache access.  `warp` is the issuing warp's index; the
   // same-line fast path tracks the last line each warp touched.
   // uniform cold-hold readiness: the earliest cycle the access may
@@ -309,6 +327,10 @@ class MemoryHierarchy {
                                  std::uint64_t sm_warps,
                                  std::uint64_t sm_smsps,
                                  std::uint8_t* hit_kind, bool count);
+  // constant_head v1: H[sm], the earliest cycle a constant fill of
+  // this SM may start (the first launch code line arrival + hold);
+  // set once per SM by the simulator at its first launch prefetch
+  void set_const_launch_hold(std::uint32_t sm, std::uint64_t ready);
   std::uint64_t constant(std::uint32_t sm, std::uint32_t warp,
                          std::uint64_t now, std::uint64_t address,
                          std::size_t bytes, bool uniform = false,
@@ -489,6 +511,8 @@ class MemoryHierarchy {
                    std::unordered_map<std::uint64_t, ConstLine>>
       const_resident_p_;
   std::unordered_map<std::uint64_t, std::uint64_t> const_last_fill_;
+  // constant_head v1: per-SM earliest fill start (0 = no hold)
+  std::vector<std::uint64_t> const_launch_hold_ready_;
   std::unordered_map<std::uint64_t,
                    std::unordered_map<std::uint64_t, std::uint64_t>>
       const_blocks_;
@@ -570,6 +594,9 @@ class MemoryHierarchy {
   }
   std::unordered_map<std::uint64_t, Port> port_l1_, port_l2_,
       port_dram_, port_sl2_, port_sdram_;
+  // per-SM store port busy_until for synchronous LSU stores only
+  // (excludes async TMA/bulk stores for store_orders_loads)
+  std::vector<double> lsu_store_busy_until_;
   // rule S (lsu_accept addendum): per-SM deque of store-request drain
   // ends (the request's shared-L2-write service end); a global/generic
   // STG issued while >= store_l2_outstanding entries are undrained

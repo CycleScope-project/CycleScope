@@ -28,6 +28,9 @@ SEMA_FLAG_COMPLETE_TX = 0x100    # mbarrier_arrive: transaction_bytes are
                                  # complete_tx (0 arrivals), not expect_tx
 SEMA_FLAG_SYNCS = 0x40           # NANOSLEEP.SYNCS: wakes on the last
                                  # polled mbarrier's phase completion
+SEMA_FLAG_DIVERGED = 0x400       # NANOSLEEP.SYNCS: executed with
+                                 # active_mask != 0xFFFFFFFF (sleep
+                                 # samples at reconverging WARPSYNC)
 
 # "no object" sentinel for u32 object-reference fields (job-format §2)
 SEMA_NO_OBJECT = 0xFFFFFFFF

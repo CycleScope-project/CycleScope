@@ -171,7 +171,7 @@ def test_merge_renumbers_ctas_densely() -> None:
 
 
 def test_lnch_record_size() -> None:
-    assert cf.LNCH.size == 104
+    assert cf.LNCH.size == 108
     assert "warmup_launches" not in cf.LNCH.fields
     assert "L2FP" not in cf.CONTAINER_RECORDS
 

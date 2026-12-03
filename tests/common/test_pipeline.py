@@ -86,8 +86,8 @@ def test_verdict():
 
 
 def test_accuracy_shipped_tables():
-    for suite, mape, p90, med in (("hopper", 10.91, 21.1, 0.907),
-                                  ("blackwell", 9.81, 17.9, 0.916)):
+    for suite, mape, p90, med in (("hopper", 6.74, 15.7, 0.961),
+                                  ("blackwell", 7.11, 14.0, 0.957)):
         rows = rep.read_expected(REPO / "suites" / suite / "full_gpu"
                                  / "expected.tsv")
         vals = [{"sim_cycles": r["sim_cycles"],

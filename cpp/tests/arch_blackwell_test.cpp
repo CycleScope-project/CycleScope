@@ -1,6 +1,9 @@
 // arch_blackwell_test — BlackwellModule fixture assertions (§14.3).
 
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <map>
 #include <string>
 #include <utility>
@@ -20,7 +23,7 @@ struct Run {
       issue;
 };
 
-Run run(const std::string& path) {
+Run run(const std::string& path, bool stall_ledger = false) {
   Run r;
   r.job = cyclescope::read_container_file(path);
   MechanismRuntime::Options ro;
@@ -29,6 +32,10 @@ Run run(const std::string& path) {
   MechanismRuntime rt(r.job, r.job.launch.device, ro);
   Simulator::Options so;
   so.journal = true;
+  if (stall_ledger)
+    so.stall_ledger =
+        (std::filesystem::temp_directory_path() /
+         "cyclescope-arch-blackwell-test-stall.tsv").string();
   Simulator sim(r.job, rt, so);
   r.stats = sim.run();
   for (const auto& j : r.stats.journal)
@@ -208,6 +215,170 @@ int main(int argc, char** argv) {
           "fractional beat rate-vs-absent release %llu != %llu",
           (unsigned long long)at(r14, 1, 1),
           (unsigned long long)at(r15, 1, 1));
+  }
+
+
+  {  // B16: LDTM write barrier + pipe shared by two warps on one SMSP
+    auto r = run(dir + "/b16_tmem_pipe.job");
+    const std::uint64_t ld0 = at(r, 0, 0), rd0 = at(r, 0, 1);
+    const std::uint64_t ld1 = at(r, 1, 1), rd1 = at(r, 1, 2);
+    CHECK(rd0 >= ld0 + 9,
+          "ldtm reader0 delta %llu want >= 9",
+          (unsigned long long)(rd0 - ld0));
+    CHECK(rd1 >= ld1 + 17,
+          "cross-warp pipelined ldtm reader delta %llu want >= 17",
+          (unsigned long long)(rd1 - ld1));
+  }
+
+  {  // B17: STTM read barrier releases done - lead, not at issue
+    auto r = run(dir + "/b17_tmem_rbar.job");
+    const std::uint64_t delta = at(r, 0, 1) - at(r, 0, 0);
+    CHECK(delta >= 8 && delta <= 14,
+          "sttm read-barrier waiter delta %llu want [8,14]",
+          (unsigned long long)delta);
+  }
+
+  {  // B18: FENCE.VIEW.ASYNC.T issues immediately; its waiter carries
+     // the write-barrier completion wait
+    auto r = run(dir + "/b18_tmem_fence.job");
+    const std::uint64_t st = at(r, 0, 0), fence = at(r, 0, 1),
+          use = at(r, 0, 2);
+    CHECK(fence <= st + 5,
+          "fence issue delta %llu want <= 5",
+          (unsigned long long)(fence - st));
+    CHECK(use >= fence + 15,
+          "fence write-barrier waiter delta %llu want >= 15",
+          (unsigned long long)(use - fence));
+  }
+
+  {  // B19: L1 depth 4 admission: op 5 waits for the first head's
+     // L1->L2 departure, op 6 for the drain-serialized second head
+    auto r = run(dir + "/b19_tcgen_l1.job", true);
+    const std::uint64_t first = at(r, 0, 0);
+    const std::uint64_t fifth = at(r, 0, 4);
+    const std::uint64_t sixth = at(r, 0, 5);
+    // Model command:
+    // python3 tools/microbench/tcgen05_queue/model.py CCCCCC --cg 1 --beat 128 --op 64 --copy 10
+    CHECK(fifth == first + 11,
+          "fifth UTCCP delta %llu want exactly 11",
+          (unsigned long long)(fifth - first));
+    CHECK(sixth == first + 15,
+          "sixth UTCCP delta %llu want exactly 15",
+          (unsigned long long)(sixth - first));
+    std::ifstream stall(
+        std::filesystem::temp_directory_path() /
+        "cyclescope-arch-blackwell-test-stall.tsv");
+    const std::string stall_text(
+        (std::istreambuf_iterator<char>(stall)),
+        std::istreambuf_iterator<char>());
+    CHECK(stall_text.find("arch:tcgen05_queue") != std::string::npos,
+          "stall ledger missing arch:tcgen05_queue");
+    std::filesystem::remove(
+        std::filesystem::temp_directory_path() /
+        "cyclescope-arch-blackwell-test-stall.tsv");
+  }
+
+  {  // B20: UTCBAR drains while the consumer is parked in the
+     // mbarrier wait and releases it after the long copies
+    auto r = run(dir + "/b20_tcgen_bar.job");
+    const std::uint64_t cp = at(r, 0, 1);
+    const std::uint64_t waiter = at(r, 1, 1);
+    // The leading FILL shifts the model by one cycle.  Model command:
+    // python3 tools/microbench/tcgen05_queue/model.py CCB --cg 1 --beat 128 --op 64 --copy 80
+    CHECK(cp == 1 && at(r, 0, 2) == 2 && at(r, 0, 3) == 3,
+          "tcgen_bar command issues %llu/%llu/%llu want 1/2/3",
+          (unsigned long long)cp, (unsigned long long)at(r, 0, 2),
+          (unsigned long long)at(r, 0, 3));
+    CHECK(waiter >= cp + 70,
+          "utchar wake delta %llu want >= 70",
+          (unsigned long long)(waiter - cp));
+    CHECK(r.stats.issued == r.stats.completed,
+          "tcgen_bar issued %llu completed %llu",
+          (unsigned long long)r.stats.issued,
+          (unsigned long long)r.stats.completed);
+  }
+
+  {  // B21: two producer warps share the SM L2 occupancy cap
+    auto r = run(dir + "/b21_tcgen_share.job");
+    for (std::uint32_t w = 0; w < 2; ++w) {
+      const std::uint64_t delta = at(r, w, 4) - at(r, w, 0);
+      // Model command:
+      // python3 tools/microbench/tcgen05_queue/model.py CCCCC --cg 1 --beat 128 --op 64 --copy 30
+      CHECK(delta == 11,
+            "warp %u fifth shared UTCCP delta %llu want exactly 11", w,
+            (unsigned long long)delta);
+    }
+    CHECK(r.stats.issued == r.stats.completed,
+          "tcgen_share issued %llu completed %llu",
+          (unsigned long long)r.stats.issued,
+          (unsigned long long)r.stats.completed);
+  }
+
+  {  // B22: cta_group::2 uses the per-warp L1 FIFO but bypasses the
+     // cta_group::1 L2 occupancy cap entirely
+    auto r = run(dir + "/b22_tcgen_2cta.job");
+    // Model command:
+    // python3 tools/microbench/tcgen05_queue/model.py MMMMMMMMMM --cg 2 --beat 128 --op 64 --copy 8.26
+    const std::uint64_t expect[] = {0, 1, 2, 3, 13, 20, 27, 34, 41, 48};
+    for (std::uint64_t i = 0; i < 10; ++i) {
+      CHECK(at(r, 0, i) == expect[i],
+            "2cta command #%llu issue %llu want %llu",
+            (unsigned long long)(i + 1),
+            (unsigned long long)at(r, 0, i),
+            (unsigned long long)expect[i]);
+    }
+    const std::uint64_t span = at(r, 0, 9) - at(r, 0, 0);
+    CHECK(span < 60,
+          "2cta ten-command issue span %llu want < 60 (not L2-blocked 500+)",
+          (unsigned long long)span);
+  }
+
+  {  // B23: cta_group::1 L2 slots track the serialized 96-cycle SMEM
+     // operand-read frontier and release after the constant 36 cycles
+    auto r = run(dir + "/b23_tcgen_opread.job");
+    const std::uint64_t gap7 = at(r, 0, 6) - at(r, 0, 5);
+    const std::uint64_t gap8 = at(r, 0, 7) - at(r, 0, 6);
+    // Model command:
+    // python3 tools/microbench/tcgen05_queue/model.py MMMMMMMM --cg 1 --beat 128 --op 96 --copy 8.26
+    CHECK(at(r, 0, 6) == 49,
+          "opread command #7 issue %llu want exactly 49",
+          (unsigned long long)at(r, 0, 6));
+    CHECK(at(r, 0, 7) == 145,
+          "opread command #8 issue %llu want exactly 145",
+          (unsigned long long)at(r, 0, 7));
+    CHECK(gap7 == 30 && gap8 == 96,
+          "opread gaps %llu/%llu want exactly 30/96",
+          (unsigned long long)gap7, (unsigned long long)gap8);
+  }
+
+  {  // B24: deep cta_group::2 burst exercises the pair queue.
+     // Model command:
+     // python3 tools/microbench/tcgen05_queue/model.py MMMMMMMMMMMMMMMMMMMMMMMMMB --cg 2 --beat 128 --op 64 --copy 8.26
+    auto r = run(dir + "/b24_tcgen_pair_queue.job");
+    const std::uint64_t expect[][2] = {
+        {5, 14}, {6, 21}, {20, 148}, {21, 276},
+        {22, 283}, {23, 404}, {26, 660}};
+    for (const auto& [idx, cyc] : expect) {
+      CHECK(at(r, 0, idx) == cyc,
+            "pair-queue command #%llu issue %llu want %llu",
+            (unsigned long long)idx,
+            (unsigned long long)at(r, 0, idx),
+            (unsigned long long)cyc);
+    }
+  }
+
+  {  // B25: L1 departure interval belongs to the departing kind.
+     // Model command:
+     // python3 tools/microbench/tcgen05_queue/model.py CCCMMB --cg 2 --beat 128 --op 64 --copy 8.26
+    auto r = run(dir + "/b25_tcgen_departing_kind.job");
+    const std::uint64_t expect[] = {1, 2, 3, 4, 12, 16};
+    for (std::uint64_t i = 0; i < 6; ++i) {
+      CHECK(at(r, 0, i + 1) == expect[i],
+            "departing-kind command #%llu issue %llu want %llu",
+            (unsigned long long)(i + 1),
+            (unsigned long long)at(r, 0, i + 1),
+            (unsigned long long)expect[i]);
+    }
   }
 
   {

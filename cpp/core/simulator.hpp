@@ -122,9 +122,18 @@ struct Event {
 };
 
 struct WarpState {
+  // operand_read collector 4: cycle the warp's last instruction reached
+  // the read stage
+  std::uint64_t prev_stage = 0;
+  // collector 5 (S3): issue cycle and stall count of the warp's last
+  // instruction with a stall count above 1 (0 = none); the count runs
+  // only in cycles that are not stalled
+  std::uint64_t frozen_issue = 0;
+  std::uint32_t frozen_stall = 0;
   std::uint32_t warp_index = 0, cta = 0, sm = 0, smsp = 0, slot = 0;
   std::uint64_t next_instance = 0, end_instance = 0;
   bool done = false;
+  bool exhaust_queued = false;
   bool resident = true;  // dispatch lands in a later step
   // flat per-warp reg->ready-cycle table; out-of-range == unset (0),
   // grown lazily on first destination write (to max_reg_+1)
@@ -157,6 +166,11 @@ struct WarpState {
   std::uint64_t stall_since = 0;
   WaitBucket last_wait = WaitBucket::kScheduler;
   std::uint64_t issue_stamp = ~0ull;
+  // scheduler.policy selection_policy 1: the warp's last issue carried
+  // the yield hint (cleared by its next un-hinted issue) and the cycle
+  // of that hinted issue
+  bool yielded = false;
+  std::uint64_t yield_cycle = 0;
   // collective suspension (nanosleep / failed-poll trywait)
   std::uint64_t blocked_until = 0;  // 0 = not suspended
   // cycle the warp first blocked on the current mbarrier wait (0 =
@@ -172,6 +186,12 @@ struct WarpState {
   // not-yet-executed warp's convention)
   std::uint64_t stall_pc = 0;
   std::uint32_t stall_reason = 0;
+  // wait_priority P2: the barrier reason set over another condition is
+  // good until the barrier's release (wp_free); behind it the interval
+  // returns to the overridden reason (wp_orig) at the same pc
+  std::uint64_t wp_free = 0;
+  bool wp_active = false;
+  std::uint32_t wp_reason = 0, wp_orig = 0;
   // key of the interval last accrued in flush_wait; a key change
   // opens a new event (issue closes it via stall_open_* = key)
   std::uint64_t stall_open_pc = ~0ull;
@@ -208,6 +228,11 @@ struct WarpState {
     // cta_barrier interval is booked on (kNone64 = the warp's next
     // instance)
     std::uint64_t book_instance = ~0ull;
+    // DEFER_BLOCKING wait split: cycles [mark, wait_end) before the
+    // non-passing fence accrue as control_floor on the next instruction
+    std::uint32_t defer_dmin = 0;
+    std::uint64_t wait_end = 0;
+    std::uint64_t wait_pc = 0;
   } cta_wait;
   struct ClusterWait {
     bool active = false;
@@ -229,6 +254,7 @@ struct WarpState {
   // evaluation (1 in-flight fill, 2 cold miss) for the ledger suffix
   std::uint64_t const_hold_instance = kNone64;
   std::uint8_t const_hold_class = 0;
+  bool entry_fragment_pending = false;
   // next-issue floor: control envelope and no-destination service results
   std::uint64_t control_floor = 0;
   // which mechanism set the binding control floor at the warp's last
@@ -254,7 +280,20 @@ struct WarpState {
   // branch's code address and the hold / resolve cycles; hold =
   // resolve = 0 keeps the stall-boundary split
   std::uint64_t branch_issue = 0, branch_end = 0, branch_pc = 0;
-  std::uint32_t branch_hold = 0, branch_resolve = 0;
+  std::uint32_t branch_hold = 0, branch_fresolve = 0, branch_resolve = 0,
+                branch_base_refetch = 0, branch_fres_reason = 0;
+  bool branch_redispatch = false;
+  std::uint64_t branch_split_pc = 0;
+  std::uint32_t branch_split_hold = 0, branch_split_fresolve = 0,
+                branch_split_resolve = 0, branch_split_refetch = 0;
+  bool branch_split_is_brx = false;
+  // Persistent divergent-split state (independent of stall_on_) for
+  // BRX / register-mask WARPSYNC inside a reconvergence region
+  bool split_active = false;
+  bool split_is_brx = false;
+  std::uint64_t split_pc = 0;
+  std::uint32_t split_hold = 0, split_fresolve = 0,
+                split_resolve = 0, split_refetch = 0;
   // issue cycle + control-word stall field of that instruction: a
   // control:* ledger interval splits at this boundary, the
   // stall-field part keeping the name control_floor
@@ -342,6 +381,7 @@ struct SmspState {
   // retry due (next_attempt <= now) or an event woke it (needs_eval)
   bool needs_eval = true;
   std::uint64_t next_attempt = ~0ull;
+  std::uint64_t last_issue_cycle = ~0ull;
   // cursor position of last_issued in `warps` when still valid
   std::size_t last_pos = 0;
   // register_file.operand_read (collector 2, pipelined): next free
@@ -350,6 +390,35 @@ struct SmspState {
   std::uint64_t coll_slot_end = 0;
   std::uint32_t coll_warp = 0xFFFFFFFFu;
   std::uint64_t coll_svc_start = 0;
+  // register_file.operand_read (collector 3, bank ports): cycle from
+  // which the even / odd read port is free, the "through" times of
+  // the last queue_entries issued instructions (ring, oldest at
+  // ring_pos once full), the latest through time
+  std::uint64_t port_free[2] = {0, 0};
+  std::vector<std::uint64_t> through_ring;
+  std::uint32_t ring_pos = 0, ring_n = 0;
+  std::uint64_t last_through = 0;
+  // collector 4: through times of the entries still in the read queue
+  std::vector<std::uint64_t> pend;
+  // collector 5 (read_stage_queue v2 S1): cycles in which the pipe in
+  // front of the read stage does not advance (ascending), and the
+  // cycle the last micro-op entered the stage
+  std::vector<std::uint64_t> stalled;
+  std::uint64_t door_last = 0;
+  // collector 5, a unit entered from the read stage (read_stage_queue
+  // v2 X1-X3): cycles until which its admitted instructions count,
+  // the dispatch slots its starts take from another unit (cycle,
+  // start from the stage) and the intervals in which an instruction
+  // waits for it beside the stage
+  std::vector<std::uint64_t> stage_unit_in;
+  std::vector<std::pair<std::uint64_t, bool>> stage_slots;
+  std::vector<std::pair<std::uint64_t, std::uint64_t>> stage_hold;
+  std::uint32_t stage_slot_res = 0xFFFFFFFFu;
+  // X2': micro-ops a slot keeps at the stage a cycle longer (the cycle
+  // they would leave, the slot of a start from the stage, bank mask),
+  // resolved when the next reader arrives
+  struct Stay { std::uint64_t cycle; bool direct; std::uint8_t banks; };
+  std::vector<Stay> stage_stays;
 };
 
 struct ResourceState {
@@ -360,6 +429,9 @@ struct ResourceState {
   // fractional residual) plus an optional capacity cap
   std::uint64_t max_inflight = 0;
   std::uint64_t next_free = 0;             // next admission cycle
+  // collector 5 (S3): cycle of the grant that set next_free (an
+  // SMSP-scope interval does not run in stalled cycles)
+  std::uint64_t grant = 0;
   std::vector<std::uint64_t> completions;  // per-copy completion cycles
   double spacing_residual = 0.0, occupancy_residual = 0.0;
   std::uint64_t wait_cycles = 0;
@@ -388,6 +460,13 @@ class Simulator {
   Simulator(const Job& job, MechanismRuntime& rt, Options opt);
 
   ResultStats run();
+
+  // unit-table helpers (arch modules key behavior on service units)
+  std::uint32_t service_resource(const InstructionTemplate& t,
+                                 const Fields& svc,
+                                 std::uint32_t which) const;
+  const Fields& service_fields(const InstructionTemplate& t);
+  static const char* stall_unit_name(std::uint32_t res);
 
   // rows collected so far when run() throws (journal on a deadlock
   // exit); do not call while running
@@ -455,6 +534,14 @@ class Simulator {
     if (until > w.retry_at) w.retry_at = until;
   }
   void mark_warp_for_eval(WarpState& w) { mark_smsp_of(w); }
+  // same-cycle wake for collective launches: the SMSP is re-stepped
+  // at the current cycle once its turn in run() has already passed,
+  // unless it already issued at this cycle
+  void mark_warp_same_cycle_eval(const WarpState& w) {
+    mark_smsp_of(w);
+    if (w.resident && w.sm == cur_sm_ && w.smsp < 32)
+      same_cycle_smsp_mask_ |= (1u << w.smsp);
+  }
   // issue gate shared by all warps on one SM (wgmma RF steal)
   void block_sm_issue(std::uint32_t sm, std::uint64_t until) {
     auto& u = sm_issue_block_until_[sm];
@@ -512,7 +599,22 @@ class Simulator {
     // unit_grant_policy: 0 = cursor re-serves the last issuer,
     // 1 = a free execution unit goes to its longest live waiter
     bool unit_grant_lwf = false;
+    // selection_policy: 0 = ring cursor, 1 = yield classes
+    // (warp_sched S1-S3); normal_order: 0 = least recently issued
+    // first, 1 = ring behind the last issuer
+    std::uint32_t selection_policy = 0, normal_order = 0;
+    // holder_policy: 0 = the issuer of the previous cycle, 1 = the last
+    // issuer whenever it issued; yielded_order: 0 = earliest yield
+    // first, 1 = latest yield first, 2 = list order behind the last
+    // issuer, 3 = highest position first, 4 = lowest position first
+    // (warp_sched v2 / v5 S2)
+    std::uint32_t holder_policy = 0, yielded_order = 0;
+    std::uint32_t yield_position_cycles = 0;
   };
+  // step_smsp scratch for selection_policy 1 (candidate positions in
+  // `warps` of the step, and sort keys)
+  std::vector<std::size_t> order_scratch_;
+  std::vector<std::pair<std::uint64_t, std::size_t>> key_scratch_;
   // pending store-visibility entry (§13.8): the TIME row's USES is
   // resolved when a release event settles it
   struct VisibilityEntry {
@@ -567,11 +669,7 @@ class Simulator {
       std::uint64_t max_inflight, std::uint64_t candidate);
   void enqueue(Event::Kind k, std::uint64_t cycle, std::uint32_t warp,
                std::uint32_t inst, std::uint64_t payload);
-  std::uint32_t service_resource(const InstructionTemplate& t,
-                                 const Fields& svc,
-                                 std::uint32_t which) const;
   static std::uint64_t resource_cap(const ResDef& d, const Fields& svc);
-  const Fields& service_fields(const InstructionTemplate& t);
 
   // ---- 3-3 sync ----
   bool semantic_ready(WarpState& w, const InstructionInstance& inst,
@@ -672,7 +770,8 @@ class Simulator {
   // register_file.operand_read leaf (schema 33): enabled 0 = off.
   // collector 0 / 1 are declared but not implemented (init throws)
   struct { std::uint32_t enabled = 0, reads_per_cycle = 2,
-           collector = 2; } operand_cfg_;
+           collector = 2, read_latency = 0, queue_entries = 0;
+         } operand_cfg_;
   std::uint64_t operand_use_ = kNone64;
   MemoryHierarchy mem_{MemoryConfig{}};
   MemoryConfig mem_cfg_{};
@@ -702,6 +801,12 @@ class Simulator {
   std::uint32_t ax_ready_smsp_ = 0, ax_ready_sm_ = 0,
       ax_cache_hit_ = 0;
   std::uint64_t candidate_ready = 0;
+  // collector 5: `end` moved back by the stalled cycles of the SMSP
+  // behind `start` that fall in front of it; the cycles [lo, hi) marked
+  // stalled
+  static std::uint64_t frozen_end(const SmspState& s, std::uint64_t start,
+                                  std::uint64_t end);
+  void mark_stalled(SmspState& s, std::uint64_t lo, std::uint64_t hi);
   std::uint64_t wait_[static_cast<int>(WaitBucket::kCount)] = {};
   // --wait-ledger: (warp << 8 | bucket) -> {cycles, count}
   std::unordered_map<std::uint64_t,
@@ -730,6 +835,8 @@ class Simulator {
   std::uint32_t stall_cbranch_id_ = 0;
   std::uint32_t stall_cyield_id_ = 0;
   std::uint32_t stall_cbsync_id_ = 0;
+  std::uint32_t stall_cta_bar_id_ = 0;
+  std::uint32_t stall_clbar_id_ = 0;
   // issued memory instance -> HitLevel (for reg:<op>:<layer> detail)
   std::unordered_map<std::uint32_t, std::uint8_t> inst_hit_;
   std::uint32_t stall_id_(const std::string& s);
@@ -749,10 +856,13 @@ class Simulator {
                                const InstructionTemplate& t,
                                std::uint64_t r,
                                std::uint32_t* writer = nullptr) const;
+  // wait_priority P1 (ledger only): when the warp's next instruction
+  // is held by a dependency barrier / mbarrier result at this cycle,
+  // name that wait as the reason; false (nothing set) otherwise
+  bool stall_wait_priority(WarpState& w, const InstructionTemplate& t);
   void stall_arm_origin(WarpState& w, const std::string& reason,
                         std::uint32_t writer);
   static const char* stall_kind_name(std::uint32_t kind);
-  static const char* stall_unit_name(std::uint32_t res);
   // ledger name of the warp's current control floor once the
   // yield-hint name does not apply ("control_floor" or control:<kind>)
   std::string stall_control_reason(const WarpState& w) const;
@@ -760,9 +870,12 @@ class Simulator {
   // interval is booked on (rule F), the instance a DEFER_BLOCKING
   // cta_barrier interval is booked on (rule B)
   std::uint64_t stall_fence_waiter(const WarpState& w) const;
+  std::uint64_t stall_nanosleep_target(const WarpState& w) const;
   std::uint64_t stall_defer_target(const WarpState& w,
                                    const InstructionTemplate& bar,
                                    std::uint64_t bar_instance);
+  double cta_release_service_interval(const InstructionTemplate& t);
+  std::uint32_t cta_release_defer_dmin(const InstructionTemplate& t);
   void stall_set_cta_barrier(WarpState& w);
   // reason id of control:membar:<operation class> / control:fence:...
   // for a MEMBAR* / FENCE* instruction (0 = neither)
@@ -770,6 +883,8 @@ class Simulator {
   void write_stall_ledger() const;
   ResultStats out_;
   std::uint32_t smsps_per_sm_ = 4;
+  std::uint32_t same_cycle_smsp_mask_ = 0;
+  std::uint32_t cur_sm_ = kNone32;
 
   // ---- 3-3 sync state ----
   MbarrierTable mbar_;
@@ -836,11 +951,46 @@ class Simulator {
   std::unordered_map<std::uint64_t,
                      std::pair<std::uint32_t, std::uint32_t>>
       nanosleep_region_;
+  // diverged NANOSLEEP.SYNCS -> forward reconverging WARPSYNC instance
+  // where sibling lanes wait and hardware samples sleeping
+  std::unordered_map<std::uint64_t, std::uint64_t> nanosleep_warpsync_;
   std::unordered_map<std::uint32_t, std::vector<VisibilityEntry>>
       pending_visibility_;
 
   // ---- step b: async groups / TMA / descriptors / gsync / segments --
   AsyncGroups async_;
+  struct BulkFlushKey {
+    std::uint32_t cta = 0;
+    std::uint32_t warpgroup = 0;
+    std::uint64_t site = 0;
+    bool operator==(const BulkFlushKey& o) const {
+      return cta == o.cta && warpgroup == o.warpgroup && site == o.site;
+    }
+  };
+  struct BulkFlushKeyHash {
+    std::size_t operator()(const BulkFlushKey& k) const {
+      const std::size_t h = std::hash<std::uint64_t>{}(
+          (static_cast<std::uint64_t>(k.cta) << 16) ^ k.warpgroup);
+      return h ^ (std::hash<std::uint64_t>{}(k.site) +
+                  0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2));
+    }
+  };
+  struct BulkFlushWaiter {
+    std::uint32_t warp = 0;
+    std::uint32_t barrier = 0;
+    std::uint32_t writer_inst = 0;
+    std::uint64_t flush_cycle = 0;
+  };
+  struct BulkFlushWave {
+    std::uint64_t completion = 0;
+    std::vector<BulkFlushWaiter> waiters;
+  };
+  struct BulkFlushSite {
+    std::unordered_map<std::uint32_t, std::uint64_t> warp_gen;
+    std::unordered_map<std::uint64_t, BulkFlushWave> waves;
+  };
+  std::unordered_map<BulkFlushKey, BulkFlushSite, BulkFlushKeyHash>
+      bulk_flush_sites_;
   // per-segment MBOB: object -> (cta, address) and the reverse lookup
   std::vector<std::vector<MbarrierObjectRow>> mbob_rows_;
   std::vector<std::map<std::pair<std::uint32_t, std::uint64_t>,
@@ -882,10 +1032,14 @@ class Simulator {
   // double so the measured fractional rate is not truncated
   std::unordered_map<std::uint64_t, double> shared_accept_smsp_next_;
   std::unordered_map<std::uint32_t, std::uint64_t> atomic_issue_next_;
-  // storage.shared.fence (kind 66): bytes and acceptance end of the
-  // synchronous shared stores a CTA wrote since its last proxy fence
+  // storage.shared.fence (kind 66): per-warp bytes and completion end for
+  // MEMBAR.ALL.CTA, plus CTA-wide self-expiring frontier and SM completion
+  // serialization for FENCE.VIEW.ASYNC.S.
   std::unordered_map<std::uint32_t, std::uint64_t> fence_dirty_bytes_;
   std::unordered_map<std::uint32_t, std::uint64_t> fence_dirty_until_;
+  std::unordered_map<std::uint32_t, std::uint64_t> cta_fence_dirty_bytes_;
+  std::unordered_map<std::uint32_t, std::uint64_t> cta_fence_dirty_until_;
+  std::unordered_map<std::uint32_t, double> fence_sm_next_;
   std::unordered_map<std::uint32_t, bool> sm_desc_acquired_;
   std::unordered_map<std::uint32_t,
                      std::unordered_set<std::uint64_t>> sm_seen_maps_;
@@ -926,10 +1080,14 @@ class Simulator {
   };
   std::vector<DispatchEntry> dispatch_entries_;
   std::vector<std::uint32_t> cta_live_warps_, cta_sm_, cta_slot_;
+  // constant_head v1: rounded hold cycles behind the launch's code
+  // fill (0 = no hold)
+  std::uint64_t const_launch_hold_cycles_ = 0;
   // CTA executed griddepcontrol.launch_dependents (SEMA kind 40):
   // its completion holds the dispatch serializer longer
   std::vector<std::uint8_t> cta_dependents_launch_;
   // per-segment/per-CTA lookup tables (built once in place_warps)
+  std::vector<std::uint32_t> warp_wg_;
   std::vector<std::vector<std::uint32_t>> segment_ctas_, cta_warps_;
   std::vector<std::uint32_t> segment_wpc_;
   double dispatch_last_entry_ = 0.0;
@@ -980,6 +1138,9 @@ class Simulator {
   // are present in the leaf
   std::uint64_t exit_branch_cycles_ = 0, exit_tail_cycles_ = 0;
   bool exit_k4_ = false;
+  // Blackwell tcgen05 driver entry-fragment prologue (schema-25 field 6)
+  std::uint64_t entry_fragment_wait_cycles_ = 0;
+  bool has_tmem_entry_fragment_ = false;
   // per-template flag: operation_class == "EXIT" (K4 detection)
   std::vector<char> tmpl_exit_;
   void try_dispatch_queue(std::uint64_t now);

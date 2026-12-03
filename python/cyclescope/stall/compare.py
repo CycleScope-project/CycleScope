@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .class_mapping import ClassMapping
-from .hardware import HardwareStalls
+from .hardware import COUNTER_ONLY_CLASSES, HardwareStalls
 from .ledger import StallLedger
 from .regions import (basic_blocks, find_loops, instruction_kind,
                       mnemonic_root, place_unissued, poll_blocks,
@@ -151,6 +151,10 @@ def compare_case(case: str, hardware: HardwareStalls, ledger: StallLedger,
         raise ValueError(f"unsupported:stall_compare_scope:{scope}")
     # --- engine: (offset | None, class) -> cycles per warp ---------------
     sim_pc: dict[int | None, dict[str, float]] = {}
+    # classes the hardware never samples (COUNTER_ONLY_CLASSES): kept
+    # out of sim_pc / sim_wait, since comparing them against the
+    # hardware's structural 0 would be meaningless
+    sim_counter_only_pc: dict[int | None, dict[str, float]] = {}
     sim_issues: dict[int, float] = {}
     # waits only (no `issued`): offset -> reason -> cycles per warp
     sim_wait: dict[int, dict[str, float]] = {}
@@ -169,12 +173,14 @@ def compare_case(case: str, hardware: HardwareStalls, ledger: StallLedger,
         # mapping says so (hardware samples the issue on the pc the
         # warp holds next) and that pc is inside the function
         booked = offset
-        if reason == "issued" and offset is not None and \
-                mapping.issue_pc_shift:
-            shifted = offset + mapping.issue_pc_shift * INSTRUCTION_BYTES
+        shift = mapping.pc_shift(reason)
+        if shift and offset is not None:
+            shifted = offset + shift * INSTRUCTION_BYTES
             if shifted < function.instruction_count * INSTRUCTION_BYTES:
                 booked = shifted
-        row = sim_pc.setdefault(booked, {})
+        target = sim_counter_only_pc if cls in COUNTER_ONLY_CLASSES \
+            else sim_pc
+        row = target.setdefault(booked, {})
         row[cls] = row.get(cls, 0.0) + cycles / ledger.warps
         reasons[(reason, cls)] = reasons.get((reason, cls), 0.0) + \
             cycles / ledger.warps
@@ -182,18 +188,14 @@ def compare_case(case: str, hardware: HardwareStalls, ledger: StallLedger,
             sim_issues[offset] = sim_issues.get(offset, 0.0) + events
             sim_issue_cycles[booked] = sim_issue_cycles.get(booked, 0.0) + \
                 cycles / ledger.warps
-        elif offset is not None:
-            waits = sim_wait.setdefault(offset, {})
+        elif booked is not None and cls not in COUNTER_ONLY_CLASSES:
+            waits = sim_wait.setdefault(booked, {})
             waits[reason] = waits.get(reason, 0.0) + cycles / ledger.warps
 
     # --- hardware: (offset, class) -> cycles per warp ---------------------
-    # each class by its own counter (HardwareStalls.class_scales)
-    scales = hardware.class_scales()
-    hw_pc: dict[int, dict[str, float]] = {}
-    for p in hardware.pcs:
-        if p.samples:
-            hw_pc[p.offset] = {c: n * scales[c]
-                               for c, n in p.samples.items() if n}
+    # each class by its own counter (HardwareStalls.class_scales), the
+    # unsampled first-line wait on the first pc (head_unsampled)
+    hw_pc: dict[int, dict[str, float]] = hardware.pc_cycles()
 
     # --- regions ----------------------------------------------------------
     transitions: dict[tuple[int, int], int] = {}
@@ -210,10 +212,7 @@ def compare_case(case: str, hardware: HardwareStalls, ledger: StallLedger,
         if len(repeat.pcs) != len(hardware.pcs):
             raise ValueError("unsupported:stall_repeat_listing:"
                              f"{len(repeat.pcs)}!={len(hardware.pcs)}")
-        repeat_scales = repeat.class_scales()
-        repeat_pc = {p.offset: {c: n * repeat_scales[c]
-                                for c, n in p.samples.items() if n}
-                     for p in repeat.pcs if p.samples}
+        repeat_pc = repeat.pc_cycles()
     if scope == "loops":
         keep: set[int] = set()
         for loop in loops:
@@ -223,6 +222,8 @@ def compare_case(case: str, hardware: HardwareStalls, ledger: StallLedger,
             raise ValueError("missing_fact:stall_compare_loops (scope)")
         hw_pc = {o: r for o, r in hw_pc.items() if o in keep}
         sim_pc = {o: r for o, r in sim_pc.items() if o in keep}
+        sim_counter_only_pc = {o: r for o, r in sim_counter_only_pc.items()
+                               if o in keep}
         sim_wait = {o: r for o, r in sim_wait.items() if o in keep}
         sim_issue_cycles = {o: v for o, v in sim_issue_cycles.items()
                             if o in keep}
@@ -246,6 +247,11 @@ def compare_case(case: str, hardware: HardwareStalls, ledger: StallLedger,
     for offset, row in sim_pc.items():
         for cls, v in row.items():
             table[region(offset)].setdefault(cls, [0.0, 0.0])[1] += v
+
+    engine_counter_only: dict[str, float] = {}
+    for row in sim_counter_only_pc.values():
+        for cls, v in row.items():
+            engine_counter_only[cls] = engine_counter_only.get(cls, 0.0) + v
 
     hw_total = sum(v[0] for r in table.values() for v in r.values())
     sim_total = sum(v[1] for r in table.values() for v in r.values())
@@ -445,6 +451,9 @@ def compare_case(case: str, hardware: HardwareStalls, ledger: StallLedger,
             "selected_scale_ratio": hardware.selected_scale_ratio(),
             "class_scale_ratios": hardware.class_scale_ratios(),
             "unsampled_per_warp": hardware.unsampled(),
+            "head_unsampled_per_warp": round(hardware.head_unsampled(), 3),
+            "head_unsampled_wait_per_warp": round(
+                hardware.head_unsampled_wait(), 3),
             "sampled_pcs": len(hw_pc), "listed_pcs": len(hardware.pcs),
         },
         "engine": {
@@ -453,6 +462,9 @@ def compare_case(case: str, hardware: HardwareStalls, ledger: StallLedger,
             "excluded_per_warp": excluded,
             "unplaced_per_warp": sum(sim_pc.get(None, {}).values()),
             "dropped_transitions": dropped_transitions,
+            "counter_only_per_warp": {c: round(v, 4) for c, v in
+                                      sorted(engine_counter_only.items())
+                                      if v > 0},
         },
         "alignment": {
             "function_instructions": function.instruction_count,
@@ -484,6 +496,11 @@ def compare_case(case: str, hardware: HardwareStalls, ledger: StallLedger,
             "block_class_error": levels["errors"]["block_class"],
             "pc_class_error": levels["errors"]["pc_class"],
             "kind_residency_error": levels["errors"]["kind"],
+            "counter_only_gmma_diff":
+                round(abs(engine_counter_only.get("gmma", 0.0)
+                          - hardware.counters.get("gmma", 0.0))
+                      / hardware.residency_per_warp, 6)
+                if hardware.residency_per_warp > 0 else None,
         },
         "scope": scope,
         "floor": floor,

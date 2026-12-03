@@ -514,6 +514,73 @@ int main(int argc, char** argv) {
     check(t5 >= 80 && t5 <= 96, "cp6 retire hold", 88, t5);
   }
 
+  {
+    // K1 bank-0 blocks: with both fields present and an executed code
+    // span above 2048 B, the first line of a new 256 B block waits
+    // 321 + 129, a second line of that block 129, and a line of the
+    // next block 321 + 129 again.  Below the threshold, or with one
+    // field absent, every bank-0 first touch stays 129.
+    auto large = J("cp7_bank0_block");
+    const std::uint64_t f0 = at(large, 0, 0);
+    check(f0 >= 445 && f0 <= 455, "cp7 large first block", 450, f0);
+    const std::uint64_t d1 = at(large, 0, 1) - f0;
+    check(d1 >= 125 && d1 <= 135, "cp7 same block second line",
+          130, d1);
+    const std::uint64_t d2 = at(large, 0, 2) - at(large, 0, 1);
+    check(d2 >= 445 && d2 <= 458, "cp7 second block", 451, d2);
+    for (const char* name : {"cp7_bank0_short", "cp7_bank0_nofield"}) {
+      auto r = J(name);
+      const std::uint64_t t0 = at(r, 0, 0);
+      check(t0 >= 125 && t0 <= 135, "cp7 control first touch", 129,
+            t0);
+      const std::uint64_t x1 = at(r, 0, 1) - t0;
+      check(x1 >= 125 && x1 <= 135, "cp7 control second line", 130,
+            x1);
+      const std::uint64_t x2 = at(r, 0, 2) - at(r, 0, 1);
+      check(x2 >= 125 && x2 <= 135, "cp7 control next block", 130,
+            x2);
+    }
+  }
+
+  // ---- constant_head v1: launch code fill holds constant fills ------
+  {
+    // bytes >= full: the first uniform load of the launch waits
+    // hold (300) + first touch (129) behind the first launch code
+    // line arrival (~entry); the second cold line, first issued
+    // after H, waits the first touch only
+    auto r = J("clh1_full");
+    const std::uint64_t t0 = at(r, 0, 0);
+    check(t0 >= 410 && t0 <= 460, "clh1 full hold", 429, t0);
+    const std::uint64_t gap = at(r, 0, 1) - t0;
+    check(gap >= 115 && gap <= 150, "clh1 second line first touch",
+          129, gap);
+  }
+  {
+    // bytes <= min: no hold, first touch only
+    auto r = J("clh2_min");
+    const std::uint64_t t0 = at(r, 0, 0);
+    check(t0 >= 115 && t0 <= 150, "clh2 min no hold", 129, t0);
+  }
+  {
+    // bytes midway (12288): half the hold (150) + first touch
+    auto r = J("clh3_half");
+    const std::uint64_t t0 = at(r, 0, 0);
+    check(t0 >= 260 && t0 <= 310, "clh3 half hold", 279, t0);
+  }
+  {
+    // a load first issued after H is unchanged: the gap between the
+    // held first load and the second cold line is the first touch
+    auto r = J("clh4_late");
+    const std::uint64_t t0 = at(r, 0, 0);
+    check(t0 >= 410 && t0 <= 460, "clh4 first load held", 429, t0);
+    const std::uint64_t gap = at(r, 0, 1) - t0;
+    check(gap >= 115 && gap <= 150, "clh4 late load unchanged",
+          129, gap);
+  }
+  expect_engine_error(dir + "/clh5_missing.job",
+                      "missing_fact:function_code_bytes (LNCH)",
+                      "clh5 missing fact");
+
   // ---- A27: read barrier frees at MIO acceptance ---------------------
   {
     auto r = J("a27_read_barrier_accept");
@@ -783,10 +850,9 @@ int main(int argc, char** argv) {
     auto r = J("b20_smsp_accept");
     check(at(r, 0, 5) == 142, "b20 smsp drain", 142, at(r, 0, 5));
   }
-  {  // (f) four warps on four SMSPs, 4 stores each: each SMSP
-     // accepts 4 x 32 = 128 while the SM frontier serialises the 16
-     // stores to 256; dirty-until = 0 + 256, fence holds until
-     // 256 + 9 + 5 = 270
+  {  // (f) four warps on four SMSPs, 4 stores each (Topic 3 CTA-wide scope):
+     // SM frontier serialises all 16 stores (0->256), and warp0's
+     // CTA-wide FENCE holds until 256 + 9 + 5 = 270
     auto r = J("b21_smsp_accept_sm");
     check(at(r, 0, 5) == 270, "b21 sm drain", 270, at(r, 0, 5));
   }
@@ -802,15 +868,27 @@ int main(int argc, char** argv) {
     auto r = J("b23_smsp_accept_nonshared");
     check(at(r, 0, 3) == 47, "b23 nonshared veto", 47, at(r, 0, 3));
   }
-  {  // (i) CTA memory barrier on a dirty CTA: the MEMBAR after the
-     // two stores is held until dirty-until (64) + its own service
-     // latency (7) = 71; the proxy fence then waits 71 + 9 + 5 = 85
-     // and clears the record, so the second MEMBAR issues at 85 held
-     // only by its own 7 and FILL lands at 92
+  {  // (i) WP-3 (H100 fence_drain_basic): MEMBAR drains the warp's own
+     // dirty stores (64 + 7 = 71) and clears dirty state; following
+     // FENCE.VIEW takes only its clean floor (71 + 9 = 80), and the
+     // second MEMBAR takes 80 + 7 = 87
     auto r = J("b24_smsp_membar");
     check(at(r, 0, 3) == 71, "b24 membar->fence", 71, at(r, 0, 3));
-    check(at(r, 0, 4) == 85, "b24 fence->membar2", 85, at(r, 0, 4));
-    check(at(r, 0, 5) == 92, "b24 fill", 92, at(r, 0, 5));
+    check(at(r, 0, 4) == 80, "b24 fence->membar2", 80, at(r, 0, 4));
+    check(at(r, 0, 5) == 87, "b24 fill", 87, at(r, 0, 5));
+  }
+  {  // Topic 3: asymmetric warps in one CTA — MEMBAR is strictly per-warp
+     // (clean -> issues FENCE at 7), while FENCE sees CTA-wide warp 1's
+     // stores (ceil(160 + 9 + 75.26 + 2048/569) = 248)
+    auto r = J("s2_fence_per_warp_asym");
+    check(at(r, 0, 1) == 7, "t3 asym w0 membar clean", 7, at(r, 0, 1));
+    check(at(r, 0, 2) == 248, "t3 asym w0 fence cta-wide", 248, at(r, 0, 2));
+  }
+  {  // WP-3: elapsed cycles past shared_accept_end (64) leave FENCE
+     // clean at 72 + 9 = 81
+    auto r = J("s2_fence_elapsed_drain");
+    check(at(r, 0, 72) == 72, "wp3 elapsed fence issue", 72, at(r, 0, 72));
+    check(at(r, 0, 73) == 81, "wp3 elapsed fence fill", 81, at(r, 0, 73));
   }
   {  // (j) MEMBAR with a clean CTA: only its own latency (7) floors
      // the warp
@@ -1503,6 +1581,113 @@ int main(int argc, char** argv) {
     }
   }
   {
+    // operand_ports (collector 3): one read per parity bank per
+    // cycle, reads start 5 cycles after issue, six entries in flight
+    auto expect_at = [&](const char* name, std::uint64_t warp,
+                         std::initializer_list<std::uint64_t> want) {
+      auto r = J(name);
+      std::uint64_t i = 0;
+      for (auto w : want) {
+        check(at(r, warp, i) == w, name, w, at(r, warp, i));
+        ++i;
+      }
+    };
+    expect_at("opp_a_even8", 0, {0, 1, 2, 3, 4, 5, 7, 9});
+    expect_at("opp_b_alt", 0, {0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12,
+                               14, 15, 16, 17});
+    expect_at("opp_c_pair", 0, {0, 1, 2, 3, 4, 5, 6, 7});
+    expect_at("opp_d_served", 0, {0, 1, 2, 3, 4, 5, 7, 8});
+    // the eight issues of the two warps are the cycles of (a); the
+    // ring cursor hands the cycle-7 slot to warp 1
+    expect_at("opp_e_two_warps", 0, {0, 2, 4, 9});
+    expect_at("opp_e_two_warps", 1, {1, 3, 5, 7});
+  }
+  {
+    // operand_ports v3 (collector 4): entries only for instructions
+    // with unserved reads, a pair destination counts twice, the stall
+    // count runs from the read stage
+    auto expect_at = [&](const char* name, std::uint64_t warp,
+                         std::initializer_list<std::uint64_t> want) {
+      auto r = J(name);
+      std::uint64_t i = 0;
+      for (auto w : want) {
+        check(at(r, warp, i) == w, name, w, at(r, warp, i));
+        ++i;
+      }
+    };
+    expect_at("opq_a_even8", 0, {0, 1, 2, 3, 4, 5, 7, 9});
+    expect_at("opq_b_alt", 0, {0, 1, 2, 3, 4, 5, 7, 8, 9, 10, 11, 12,
+                               14, 15, 16, 17});
+    expect_at("opq_c_pair", 0, {0, 1, 2, 3, 4, 5, 6, 7});
+    expect_at("opq_d_served", 0, {0, 1, 2, 3, 4, 5, 6, 7});
+    expect_at("opq_e_two_warps", 0, {0, 2, 6, 10});
+    expect_at("opq_e_two_warps", 1, {1, 4, 8, 12});
+    expect_at("opq_f_chain", 0, {0, 4, 10, 16, 22, 28});
+    expect_at("opq_f_chain", 1, {1, 7, 13, 19, 25, 31});
+    expect_at("opq_g_stall", 0, {0, 1, 2, 3, 4, 5, 7, 9, 11, 13, 15, 17,
+                                 19, 21, 23, 25, 27, 35});
+    expect_at("opq_i_mixed", 0, {0, 1, 2, 3, 4, 5, 7, 9, 11, 13, 15, 17,
+                                 19, 21, 23, 25, 27, 35});
+  }
+  {
+    // read_stage_queue v2 (collector 5): the pipe in front of the read
+    // stage does not compress; stall counts and unit intervals do not
+    // run in stalled cycles; pair-destination unit instructions are
+    // two stage micro-ops
+    auto expect_at = [&](const char* name, std::uint64_t warp,
+                         std::initializer_list<std::uint64_t> want) {
+      auto r = J(name);
+      std::uint64_t i = 0;
+      for (auto w : want) {
+        check(at(r, warp, i) == w, name, w, at(r, warp, i));
+        ++i;
+      }
+    };
+    expect_at("ops_a_even8", 0, {0, 1, 2, 3, 4, 5, 7, 9});
+    expect_at("ops_b_alt", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                               13, 14, 15});
+    expect_at("ops_e_two_then_nop", 0, {0, 1, 2, 3, 4, 5, 8, 9});
+    expect_at("ops_f_gap", 0, {0, 1, 2, 3, 4, 5, 6, 8, 9, 11, 12, 14});
+    expect_at("ops_g_stall", 0, {0, 1, 2, 3, 4, 5, 8, 11, 14, 26, 30});
+    expect_at("ops_h_wide1", 0, {0, 1, 2, 3, 4, 7, 8, 9, 10});
+    expect_at("ops_h_wide5", 0, {0, 2, 4, 8, 12, 15, 23, 27});
+    expect_at("ops_h_wide_rr", 0, {0, 2, 4, 8, 13, 17, 18});
+    expect_at("ops_h_wide_behind", 0, {0, 1, 2, 3, 4, 7, 8, 9, 10});
+    expect_at("ops_i_unit3", 0, {0, 2, 4, 6, 9, 12, 14, 15});
+    expect_at("ops_j_unit1", 0, {0, 2, 4, 6, 7});
+    // X1, X2', X3 (read_stage_queue v3): a unit entered from the read
+    // stage; each start takes one dispatch slot of the other unit
+    // (H100 / B300 constants)
+    expect_at("opx_h_m1", 0, {0, 1, 2, 3, 4, 5, 6, 8, 9, 10});
+    expect_at("opx_h_d1", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                              13, 15, 16, 17, 18});
+    expect_at("opx_h_d3", 0, {0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 11, 12, 13,
+                              15, 16, 17, 18, 19});
+    expect_at("opx_h_b4", 0, {0, 1, 13, 21, 22, 23, 24, 25, 26, 27, 28,
+                              29, 31, 32, 33, 34});
+    expect_at("opx_h_gnop", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
+    expect_at("opx_b_d1", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13,
+                              14, 15, 16, 17, 18});
+    expect_at("opx_b_d3", 0, {0, 1, 2, 3, 4, 5, 6, 8, 9, 10, 12, 13, 14,
+                              15, 16, 17, 18, 19});
+    expect_at("opx_b_b4", 0, {0, 1, 2, 11, 12, 13, 14, 15, 16, 17, 18,
+                              20, 21, 22, 23, 24});
+    // X2': the slot keeps the FMA micro-op that would leave the stage
+    // then; only a reader behind it is held, an instruction without
+    // reads passes
+    expect_at("opx_h_f12", 0, {0, 1, 2, 3, 4, 5, 6, 8, 9, 10});
+    expect_at("opx_h_f23", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
+    expect_at("opx_h_f13", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9});
+    expect_at("opx_h_d1f89", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                 13, 15, 16, 17, 18});
+    expect_at("opx_h_d1f9a", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                 13, 14, 15, 16, 17});
+    expect_at("opx_b_d1f56", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 12, 13,
+                                 14, 15, 16});
+    expect_at("opx_b_d1f67", 0, {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
+                                 13, 14, 15});
+  }
+  {
     // every source row reuse-served -> the collector is bypassed
     auto r = J("op3_served");
     check(at(r, 0, 15) - at(r, 0, 0) == 15, "op3 served 1/inst",
@@ -1547,12 +1732,17 @@ int main(int argc, char** argv) {
           at(r, 0, 7) + 1, at(r, 0, 8));
   }
   {
-    // stores: 8 x 16-sector STGs take 16 cycles each on the store-L2
-    // port (queue ~100 cycles deep by the 8th), the read barrier
-    // still frees at issue -> FILL = last + 1
+    // non-lane stores (lane_mask=0, TMA/bulk): read barrier frees at issue
     auto r = J("a28c_read_barrier_store");
     check(at(r, 0, 8) == at(r, 0, 7) + 1, "a28c fill at last+1",
           at(r, 0, 7) + 1, at(r, 0, 8));
+  }
+  {
+    // S3-C (rbar_loaded v1): synchronous lane STGs (lane_mask != 0) hold
+    // their read_barrier until SM store acceptance (~100+ cycles here).
+    const auto r = J("s3_lane_stg_rbar");
+    check(at(r, 0, 8) >= at(r, 0, 7) + 100, "s3 lane stg holds rbar",
+          at(r, 0, 7) + 100, at(r, 0, 8));
   }
   {
     // m_l1_port: 8 hit loads of 16 sectors, l1 leaf 128 B/cy -> ~4
@@ -1874,6 +2064,26 @@ int main(int argc, char** argv) {
     check(l.issued_bad == 0, "sl_issue_slot issued==events", 0,
           l.issued_bad);
   }
+  // (e2) wait_priority P1 / P2: the MUFU of warp 0 waits for a load's
+  // barrier while another warp holds the MUFU unit well past the
+  // barrier's release: barrier:LDG until the release, unit:xu_smsp after
+  {
+    std::vector<cyclescope::WarpState> warps;
+    cyclescope::ResultStats st;
+    const std::string tsv = dir + "/wp_unit_barrier.stall.tsv";
+    run_ledger("wp_unit_barrier", tsv, &warps, &st);
+    const Ledger l = read_ledger(tsv);
+    std::uint64_t barrier = 0, unit = 0;
+    for (const auto& [k, c] : l.res) {
+      if (k.first != 0x1020) continue;
+      if (k.second.rfind("barrier:LDG", 0) == 0) barrier += c;
+      if (k.second == "unit:xu_smsp") unit += c;
+    }
+    check(barrier >= 250 && barrier <= 320, "wp barrier before release",
+          300, barrier);
+    check(unit > 0, "wp unit after release", 1, unit ? 1 : 0);
+    check(l.issued_bad == 0, "wp issued==events", 0, l.issued_bad);
+  }
   // (f) control-word stall count 4: the span after the first issue is
   // control_floor at the following instruction's address for 3
   // cycles
@@ -1887,6 +2097,24 @@ int main(int argc, char** argv) {
     const std::uint64_t got = it == l.res.end() ? 0 : it->second;
     check(got == 3, "sl_control_floor span", 3, got);
     check(l.issued_bad == 0, "sl_control_floor issued==events", 0,
+          l.issued_bad);
+  }
+  // read_stage_queue v4 W: stall count 2 on an interval-2 unit: the
+  // held cycle is control_floor on each following address, no unit wait
+  {
+    std::vector<cyclescope::WarpState> warps;
+    cyclescope::ResultStats st;
+    const std::string tsv = dir + "/sl_stall_unit.stall.tsv";
+    run_ledger("sl_stall_unit", tsv, &warps, &st);
+    const Ledger l = read_ledger(tsv);
+    std::uint64_t cf = 0, un = 0;
+    for (const auto& [k, c] : l.res) {
+      if (k.second == "control_floor") cf += c;
+      if (k.second.rfind("unit:", 0) == 0) un += c;
+    }
+    check(cf == 4, "sl_stall_unit control_floor", 4, cf);
+    check(un == 0, "sl_stall_unit unit", 0, un);
+    check(l.issued_bad == 0, "sl_stall_unit issued==events", 0,
           l.issued_bad);
   }
   // (h) issue_rules v2 Y1: the cycle skipped by yield+stall1
@@ -2009,6 +2237,23 @@ int main(int argc, char** argv) {
       check(sum_reason(l, "control_floor") == 0, "T no control_floor", 0,
             sum_reason(l, "control_floor"));
     }
+    {  // T-ext: 4-piece BRX with fallthrough_resolve_cycles=28 (old 38)
+      const Ledger l = placed("pl_branch_fresolve", 38);
+      check(reason_at(l, 0x1010, "control:branch_fallthrough") == 4,
+            "T-ext ft hold", 4,
+            reason_at(l, 0x1010, "control:branch_fallthrough"));
+      check(reason_at(l, 0x1010, "control:branch") == 28,
+            "T-ext ft resolve", 28,
+            reason_at(l, 0x1010, "control:branch"));
+      check(reason_at(l, 0x1040, "control:branch") == 3,
+            "T-ext target resolve", 3,
+            reason_at(l, 0x1040, "control:branch"));
+      check(reason_at(l, 0x1040, "control:branch_refetch") == 2,
+            "T-ext target refetch", 2,
+            reason_at(l, 0x1040, "control:branch_refetch"));
+      check(sum_reason(l, "control_floor") == 0, "T-ext no control_floor", 0,
+            sum_reason(l, "control_floor"));
+    }
     {  // D: the group wait is booked behind the DEPBAR (old 301)
       const Ledger l = placed("pl_depbar_wait", 301);
       check(reason_at(l, 0x1030, "async_group_wait") == 298,
@@ -2018,25 +2263,189 @@ int main(int argc, char** argv) {
             "D not on the DEPBAR", 0,
             reason_at(l, 0x1020, "async_group_wait"));
     }
-    {  // B: Dmin 5, stall fields 1; old cycles 10 / 8 / 8 / 11 / 8
+    {  // B: Dmin 5, stall fields 1; unified DEFER_BLOCKING wait split:
+       // when book_instance == next+1, split is capped at Dmin (4 wait);
+       // when book_instance > next+1, full control stall field [1, stall)
+       // is control_floor on BAR+16 (0x1010) and remainder is cta_barrier
       const Ledger a = placed("pl_defer_d4", 10);
-      check(reason_at(a, 0x1030, "cta_barrier") == 6,
-            "B d4: S2R at dist 4 passed, IMAD runs through, LDC stops",
-            6, reason_at(a, 0x1030, "cta_barrier"));
+      check(reason_at(a, 0x1010, "control_floor") == 3 &&
+                reason_at(a, 0x1030, "cta_barrier") == 3,
+            "B d4: 3 wait on 0x1010 + 3 cta_barrier on LDC",
+            3, reason_at(a, 0x1030, "cta_barrier"));
       const Ledger b = placed("pl_defer_d5", 8);
-      check(reason_at(b, 0x1010, "cta_barrier") == 6,
-            "B d5: S2R stops", 6, reason_at(b, 0x1010, "cta_barrier"));
+      check(reason_at(b, 0x1010, "control_floor") == 4 &&
+                reason_at(b, 0x1010, "cta_barrier") == 2,
+            "B d5: S2R stops with 4 wait + 2 cta_barrier",
+            2, reason_at(b, 0x1010, "cta_barrier"));
       const Ledger u = placed("pl_defer_umov", 8);
-      check(reason_at(u, 0x1010, "cta_barrier") == 6,
-            "B UMOV stops", 6, reason_at(u, 0x1010, "cta_barrier"));
+      check(reason_at(u, 0x1010, "control_floor") == 4 &&
+                reason_at(u, 0x1010, "cta_barrier") == 2,
+            "B UMOV stops with 4 wait + 2 cta_barrier",
+            2, reason_at(u, 0x1010, "cta_barrier"));
       const Ledger p = placed("pl_defer_pass", 11);
-      check(reason_at(p, 0x1040, "cta_barrier") == 6,
-            "B IMAD / UIADD3 / FFMA run through", 6,
-            reason_at(p, 0x1040, "cta_barrier"));
+      check(reason_at(p, 0x1010, "control_floor") == 5 &&
+                reason_at(p, 0x1040, "cta_barrier") == 1,
+            "B IMAD / UIADD3 / FFMA run through: 5 wait + 1 cta_barrier",
+            1, reason_at(p, 0x1040, "cta_barrier"));
       const Ledger n = placed("pl_bar_plain", 8);
       check(reason_at(n, 0x1010, "cta_barrier") == 6,
             "B plain BAR unchanged", 6,
             reason_at(n, 0x1010, "cta_barrier"));
+    }
+    {  // stage 6B: 3 warps on SMSP 0 sharing a CTA barrier; warps 0 & 1
+       // wait both while warp 2 fills (10 cycles) and after release
+       // (at cycle 19, where warp 2 still holds the slot and runs
+       // imad+ldc at 19..20 before warps 0 & 1 issue at 21..24) ->
+       // plain BAR keeps 47 cta_barrier; DEFER_BLOCKING splits 5 wait
+       // cycles (BAR stall=6, book_instance > next+1) onto post-BAR inst -> 32 cta_barrier.
+      {
+        std::vector<cyclescope::WarpState> warps;
+        cyclescope::ResultStats st;
+        const std::string tsv = dir + "/pl_bar_post_release.stall.tsv";
+        run_ledger("pl_bar_post_release", tsv, &warps, &st);
+        const auto plain = J("pl_bar_post_release");
+        check(same_stats(plain.stats, st), "pl_bar_post_release", 1, 0);
+        check(st.cycles == 24, "pl_bar_post_release", 24, st.cycles);
+        const Ledger l = read_ledger(tsv);
+        check(reason_at(l, 0x1010, "cta_barrier") == 20 &&
+                  reason_at(l, 0x1040, "cta_barrier") == 21 &&
+                  reason_at(l, 0x1110, "cta_barrier") == 6,
+              "pl_bar_post_release cta_barrier totals", 47,
+              reason_at(l, 0x1010, "cta_barrier") +
+                  reason_at(l, 0x1040, "cta_barrier") +
+                  reason_at(l, 0x1110, "cta_barrier"));
+        check(reason_at(l, 0x1010, "issue_slot") == 0 &&
+                  reason_at(l, 0x1040, "issue_slot") == 0 &&
+                  reason_at(l, 0x1110, "issue_slot") == 0,
+              "pl_bar_post_release zero issue_slot on booking pcs", 0,
+              reason_at(l, 0x1010, "issue_slot") +
+                  reason_at(l, 0x1040, "issue_slot") +
+                  reason_at(l, 0x1110, "issue_slot"));
+      }
+      {
+        std::vector<cyclescope::WarpState> warps;
+        cyclescope::ResultStats st;
+        const std::string tsv = dir + "/pl_defer_post_release.stall.tsv";
+        run_ledger("pl_defer_post_release", tsv, &warps, &st);
+        const auto plain = J("pl_defer_post_release");
+        check(same_stats(plain.stats, st), "pl_defer_post_release", 1, 0);
+        check(st.cycles == 24, "pl_defer_post_release", 24, st.cycles);
+        const Ledger l = read_ledger(tsv);
+        check(reason_at(l, 0x1010, "control_floor") == 5 &&
+                  reason_at(l, 0x1040, "control_floor") == 5 &&
+                  reason_at(l, 0x1110, "control_floor") == 5,
+              "pl_defer_post_release wait split", 15,
+              reason_at(l, 0x1010, "control_floor") +
+                  reason_at(l, 0x1040, "control_floor") +
+                  reason_at(l, 0x1110, "control_floor"));
+        check(reason_at(l, 0x1020, "cta_barrier") == 15 &&
+                  reason_at(l, 0x1050, "cta_barrier") == 16 &&
+                  reason_at(l, 0x1120, "cta_barrier") == 1,
+              "pl_defer_post_release cta_barrier totals", 32,
+              reason_at(l, 0x1020, "cta_barrier") +
+                  reason_at(l, 0x1050, "cta_barrier") +
+                  reason_at(l, 0x1120, "cta_barrier"));
+        check(reason_at(l, 0x1020, "issue_slot") == 0 &&
+                  reason_at(l, 0x1050, "issue_slot") == 0 &&
+                  reason_at(l, 0x1120, "issue_slot") == 0,
+              "pl_defer_post_release zero issue_slot on booking pcs", 0,
+              reason_at(l, 0x1020, "issue_slot") +
+                  reason_at(l, 0x1050, "issue_slot") +
+                  reason_at(l, 0x1120, "issue_slot"));
+      }
+    }
+    {  // B extension: WARPGROUP.ARRIVE never stops the scan; BAR control=6
+       // splits 5 cycles control_floor onto ARRIVE pcs (0x1150/0x1190) and
+       // remaining cta_barrier onto HGMMA pcs (1 and 21)
+      const Ledger l = placed("sl_defer_warpgroup_arrive", 29);
+      check(reason_at(l, 0x1150, "control_floor") == 5 &&
+                reason_at(l, 0x1190, "control_floor") == 5,
+            "B warpgroup_arrive: BAR control=6 control_floor on ARRIVE pcs",
+            10,
+            reason_at(l, 0x1150, "control_floor") +
+                reason_at(l, 0x1190, "control_floor"));
+      check(reason_at(l, 0x1160, "cta_barrier") == 1,
+            "B warpgroup_arrive: warp0 wait on HGMMA pc", 1,
+            reason_at(l, 0x1160, "cta_barrier"));
+      check(reason_at(l, 0x11a0, "cta_barrier") == 21,
+            "B warpgroup_arrive: warp1 wait on HGMMA pc", 21,
+            reason_at(l, 0x11a0, "cta_barrier"));
+      check(reason_at(l, 0x1150, "cta_barrier") == 0 &&
+                reason_at(l, 0x1190, "cta_barrier") == 0,
+            "B warpgroup_arrive: nothing on the ARRIVE pcs", 0,
+            reason_at(l, 0x1150, "cta_barrier") +
+                reason_at(l, 0x1190, "cta_barrier"));
+    }
+    {  // Topic 5A: BAR.SYNC.DEFER_BLOCKING stall=12 (release=15) splits 11
+       // control_floor at BAR+16 (0x1010) + 3 cta_barrier at defer_target (0x1020)
+      const Ledger l = placed("wa_bar_stall_split", 16);
+      check(reason_at(l, 0x1010, "control_floor") == 11,
+            "5A BAR stall=12 control_floor at BAR+16", 11,
+            reason_at(l, 0x1010, "control_floor"));
+      check(reason_at(l, 0x1020, "cta_barrier") == 3,
+            "5A BAR stall=12 remainder cta_barrier at defer_target", 3,
+            reason_at(l, 0x1020, "cta_barrier"));
+      check(reason_at(l, 0x1010, "cta_barrier") == 0 &&
+                reason_at(l, 0x1020, "control_floor") == 0,
+            "5A BAR no cross contamination", 0,
+            reason_at(l, 0x1010, "cta_barrier") +
+                reason_at(l, 0x1020, "control_floor"));
+    }
+    {  // Topic 5B seq: cold crossing preserves 11 control_floor before fetch
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/wa_fetch_seq_control.stall.tsv";
+      run_ledger("wa_fetch_seq_control", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x0080, "control_floor") == 11,
+            "5B seq cold crossing control_floor=11 before fetch", 11,
+            reason_at(l, 0x0080, "control_floor"));
+      check(reason_at(l, 0x0080, "fetch") == 28,
+            "5B seq cold crossing remaining fetch=28 (total 40 after 5)", 28,
+            reason_at(l, 0x0080, "fetch"));
+      const Run r = J("wa_fetch_seq_control");
+      check(r.stats.cycles == st.cycles && st.cycles == 45,
+            "5B seq cold crossing timing unchanged", 45, st.cycles);
+    }
+    {  // Topic 5B branch: cold BRA keeps branch_pieces before fetch
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/wa_fetch_branch_control.stall.tsv";
+      run_ledger("wa_fetch_branch_control", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x0010, "control:branch_fallthrough") == 4,
+            "5B branch cold jump ft hold at fallthrough", 4,
+            reason_at(l, 0x0010, "control:branch_fallthrough"));
+      check(reason_at(l, 0x0200, "control:branch") == 3 &&
+                reason_at(l, 0x0200, "control:branch_refetch") == 2,
+            "5B branch cold jump target resolve+refetch", 5,
+            reason_at(l, 0x0200, "control:branch") +
+                reason_at(l, 0x0200, "control:branch_refetch"));
+      check(reason_at(l, 0x0200, "fetch") > 0,
+            "5B branch cold jump remaining fetch on target", 1,
+            reason_at(l, 0x0200, "fetch") > 0 ? 1 : 0);
+    }
+    {  // Topic 5C: entry_fragment_wait_cycles only fires when ELECT +
+       // UTCATOMSWS are both present
+      std::vector<cyclescope::WarpState> w_t, w_p;
+      cyclescope::ResultStats s_t, s_p;
+      const std::string tsv_t = dir + "/wa_ef_tmem.stall.tsv";
+      const std::string tsv_p = dir + "/wa_ef_plain.stall.tsv";
+      run_ledger("wa_ef_tmem", tsv_t, &w_t, &s_t);
+      run_ledger("wa_ef_plain", tsv_p, &w_p, &s_p);
+      const Ledger lt = read_ledger(tsv_t);
+      const Ledger lp = read_ledger(tsv_p);
+      check(reason_at(lt, 0x1000, "fetch") == 10 &&
+                reason_at(lt, 0x1000, "control_floor") == 40,
+            "5C tmem entry fragment books 40 control_floor after 10 fetch",
+            40, reason_at(lt, 0x1000, "control_floor"));
+      check(reason_at(lp, 0x1000, "fetch") == 10 &&
+                reason_at(lp, 0x1000, "control_floor") == 0,
+            "5C plain without ELECT books 0 entry-fragment control_floor",
+            0, reason_at(lp, 0x1000, "control_floor"));
+      check(s_t.cycles - s_p.cycles == 40,
+            "5C tmem extends execution by entry_fragment_wait_cycles",
+            40, s_t.cycles - s_p.cycles);
     }
     {  // M: names by operation class; the stall-field part stays
        // control_floor (old 62)
@@ -2055,14 +2464,14 @@ int main(int argc, char** argv) {
             "M FENCE.VIEW.ASYNC.S", 18,
             reason_at(l, 0x1030, "control:fence:FENCE.VIEW.ASYNC.S"));
     }
-    {  // M, drain floors (old 92; b24: 71 / 85 / 92)
-      const Ledger l = placed("pl_fence_drain", 92);
+    {  // M, drain floors (WP-3: MEMBAR drains & clears -> FENCE clean 87)
+      const Ledger l = placed("pl_fence_drain", 87);
       check(reason_at(l, 0x1030, "control:membar:MEMBAR.ALL.CTA") == 68,
             "M membar drain", 68,
             reason_at(l, 0x1030, "control:membar:MEMBAR.ALL.CTA"));
       check(reason_at(l, 0x1040,
-                      "control:fence:FENCE.VIEW.ASYNC.S") == 13,
-            "M proxy fence drain", 13,
+                      "control:fence:FENCE.VIEW.ASYNC.S") == 8,
+            "M proxy fence drain", 8,
             reason_at(l, 0x1040, "control:fence:FENCE.VIEW.ASYNC.S"));
       check(reason_at(l, 0x1050, "control:membar:MEMBAR.ALL.CTA") == 6,
             "M clean membar", 6,
@@ -2080,12 +2489,55 @@ int main(int argc, char** argv) {
             "F not on PRE", 0,
             reason_at(l, 0x1060, "suspended:descriptor_visibility"));
     }
+    {  // Stage 6D: nanosleep followed by an interleaved instruction
+       // (0x02e0) before fallthrough (0x1070) books suspended:sleep on
+       // 0x1070; sequential (0x1060 -> 0x1070) also books on 0x1070.
+      const Ledger li = placed("pl_nanosleep_interleaved", 51);
+      check(reason_at(li, 0x1070, "suspended:sleep") == 49,
+            "6D interleaved nanosleep on fallthrough", 49,
+            reason_at(li, 0x1070, "suspended:sleep"));
+      check(reason_at(li, 0x02e0, "suspended:sleep") == 0,
+            "6D interleaved nanosleep not on interleaved pc", 0,
+            reason_at(li, 0x02e0, "suspended:sleep"));
+      const Ledger ls = placed("pl_nanosleep_seq", 50);
+      check(reason_at(ls, 0x1070, "suspended:sleep") == 49,
+            "6D sequential nanosleep on fallthrough", 49,
+            reason_at(ls, 0x1070, "suspended:sleep"));
+    }
+    {  // S3-A (sleep_warpsync_basic v1): diverged NANOSLEEP.SYNCS
+       // places suspended:sleep on reconverging WARPSYNC.ALL (0x1090),
+       // while converged keeps it on sleep_pc + 16 (0x1070).
+      const Ledger ld = placed("s3_nanosleep_warpsync_diverged", 52);
+      check(reason_at(ld, 0x1090, "suspended:sleep") == 49,
+            "S3-A diverged nanosleep on WARPSYNC", 49,
+            reason_at(ld, 0x1090, "suspended:sleep"));
+      check(reason_at(ld, 0x1070, "suspended:sleep") == 0,
+            "S3-A diverged nanosleep not on SYNCS", 0,
+            reason_at(ld, 0x1070, "suspended:sleep"));
+      const Ledger lc = placed("s3_nanosleep_warpsync_converged", 52);
+      check(reason_at(lc, 0x1070, "suspended:sleep") == 49,
+            "S3-A converged nanosleep on SYNCS", 49,
+            reason_at(lc, 0x1070, "suspended:sleep"));
+      check(reason_at(lc, 0x1090, "suspended:sleep") == 0,
+            "S3-A converged nanosleep not on WARPSYNC", 0,
+            reason_at(lc, 0x1090, "suspended:sleep"));
+    }
+    {  // S3-C (rbar_loaded v1): s3_lane_stg_rbar attributes the read
+       // barrier wait on the downstream consumer (0x1080) to barrier:STG:read.
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv =
+          std::string(dir) + "/s3_lane_stg_rbar.stall.tsv";
+      run_ledger("s3_lane_stg_rbar", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1080, "barrier:STG:read") > 0,
+            "S3-C lane stg waiter barrier:STG:read", 1,
+            reason_at(l, 0x1080, "barrier:STG:read") > 0 ? 1 : 0);
+    }
   }
-  // placement v3 rule F (extended), service-floor form: the part of the
-  // fence's floor beyond its stall field is booked on the first waiter
-  // of its write barrier (the BAR, 0x1030), two instances behind the
-  // next one; the stall-field part stays control_floor on 0x1010.
-  // Cycles as before the change: 23.
+  // Topic 3 wb-carried FENCE.VIEW.ASYNC.S: latency sits strictly on the
+  // write barrier (BAR at 0x1030 waits 16 cycles); FILL/VIADD (0x1010)
+  // behind stall=2 only pays the stall=2 control_floor (1 cycle).
   {
     std::vector<cyclescope::WarpState> warps;
     cyclescope::ResultStats st;
@@ -2094,15 +2546,15 @@ int main(int argc, char** argv) {
     run_ledger("pl_fence_service_waiter", tsv, &warps, &st);
     const auto plain = J("pl_fence_service_waiter");
     check(same_stats(plain.stats, st), "F service neutral", 1, 0);
-    check(st.cycles == 23, "F service cycles", 23, st.cycles);
+    check(st.cycles == 21, "F service cycles", 21, st.cycles);
     const Ledger l = read_ledger(tsv);
     auto at_pc = [&](std::uint64_t pc, const char* r) {
       const auto it = l.res.find({pc, r});
       return it == l.res.end() ? 0 : it->second;
     };
-    check(at_pc(0x1030, "control:fence:FENCE.VIEW.ASYNC.S") == 18,
-          "F service on the waiter", 18,
-          at_pc(0x1030, "control:fence:FENCE.VIEW.ASYNC.S"));
+    check(at_pc(0x1030, "barrier:FENCE.VIEW.ASYNC.S") == 16,
+          "F service on the waiter via wb", 16,
+          at_pc(0x1030, "barrier:FENCE.VIEW.ASYNC.S"));
     check(at_pc(0x1010, "control:fence:FENCE.VIEW.ASYNC.S") == 0,
           "F service not on the next instance", 0,
           at_pc(0x1010, "control:fence:FENCE.VIEW.ASYNC.S"));
@@ -3022,6 +3474,513 @@ int main(int argc, char** argv) {
     for (const char* name :
          {"wq4_alternate", "wq4_two_byte", "wq4_wide16"})
       check(reason_at(name, "store_buffer", nullptr) > 0, name, 1, 0);
+  }
+  // ---- warp_sched S1-S3 (selection_policy 1: yield classes) ---------
+  {
+    auto expect = [&](const Run& r, std::uint32_t w,
+                      std::initializer_list<std::uint64_t> cyc,
+                      const char* what) {
+      std::uint64_t k = 0;
+      for (const auto c : cyc) {
+        check(at(r, w, k) == c, what, c, at(r, w, k));
+        ++k;
+      }
+    };
+    // (a) the hinted warp issues only where the other cannot
+    {
+      const Run r = J("ws_a_hint_two");
+      expect(r, 0, {0, 1, 2, 5, 6, 7}, "ws_a unhinted warp");
+      expect(r, 1, {3, 8, 10}, "ws_a hinted warp");
+    }
+    // (b) three un-yielded warps at stall 2 share the slot in turn
+    for (const char* name : {"ws_b_turn_o1", "ws_b_turn_o2"}) {
+      const Run r = J(name);
+      for (std::uint32_t w = 0; w < 3; ++w)
+        for (std::uint64_t k = 0; k < 6; ++k)
+          check(at(r, w, k) == 3 * k + w, name, 3 * k + w, at(r, w, k));
+    }
+    // (c) a stall-1 run keeps the slot
+    {
+      const Run r = J("ws_c_stall1_run");
+      for (std::uint64_t k = 0; k < 6; ++k) {
+        check(at(r, 0, k) == k, "ws_c warp 0", k, at(r, 0, k));
+        check(at(r, 1, k) == 6 + k, "ws_c warp 1", 6 + k, at(r, 1, k));
+      }
+    }
+    // (d) both warps ready and yielded at cycle 8: the earlier yield
+    // (warp 1, cycle 4) goes before the lower list position
+    {
+      const Run r = J("ws_d_yield_order");
+      expect(r, 0, {0, 6, 9}, "ws_d warp 0");
+      expect(r, 1, {1, 4, 8}, "ws_d warp 1");
+    }
+    // (e) 32 warps with a hinted loop head run to completion
+    for (const char* name : {"ws_e_w32", "ws_e_w32_o2"}) {
+      const Run r = J(name);
+      check(r.stats.issued == r.stats.completed && r.stats.issued ==
+                32 * 13, name, 32 * 13, r.stats.issued);
+      for (std::uint32_t w = 0; w < 32; ++w)
+        check(at(r, w, 12) != ~0ull, name, 1, 0);
+    }
+    // (f) H1: the last issuer keeps a 2-cycle unit; H0: in turn
+    {
+      const Run r = J("ws_f_unit_h0");
+      expect(r, 0, {0, 4, 8, 12}, "ws_f h0 warp 0");
+      expect(r, 1, {2, 6, 10, 14}, "ws_f h0 warp 1");
+      const Run q = J("ws_f_unit_h1");
+      expect(q, 0, {0, 2, 4, 6}, "ws_f h1 warp 0");
+      expect(q, 1, {8, 10, 12, 14}, "ws_f h1 warp 1");
+    }
+    // (g) three yielded warps ready together at cycle 16: Y0 earliest
+    // yield (w2, w1, w0), Y1 latest yield (w0, w1, w2), Y2 list order
+    // behind the last issuer w0 (w1, w2, w0)
+    {
+      auto last = [&](const char* name, std::uint64_t c0,
+                      std::uint64_t c1, std::uint64_t c2) {
+        const Run r = J(name);
+        check(at(r, 0, 2) == c0, name, c0, at(r, 0, 2));
+        check(at(r, 1, 2) == c1, name, c1, at(r, 1, 2));
+        check(at(r, 2, 1) == c2, name, c2, at(r, 2, 1));
+      };
+      last("ws_g_y0", 18, 17, 16);
+      last("ws_g_y1", 16, 17, 18);
+      last("ws_g_y2", 18, 16, 17);
+      // Y3 highest position first (w2, w1, w0), Y4 lowest first
+      last("ws_g_y3", 18, 17, 16);
+      last("ws_g_y4", 16, 17, 18);
+      // holder 3: no holder, yielded warps highest position first
+      last("ws_v6_noholder_y3", 18, 17, 16);
+      // holder 3: three un-yielded stall-1 warps issue in turn
+      {
+        const Run r = J("ws_v6_noholder");
+        for (std::uint32_t w = 0; w < 3; ++w)
+          for (std::uint64_t k = 0; k < 6; ++k)
+            check(at(r, w, k) == 3 * k + w, "ws_v6_noholder", 3 * k + w,
+                  at(r, w, k));
+      }
+    }
+    // (h) two stall-2 warps and a third: H2 keeps the two alternating
+    // (the third waits until they stop), H1 lets the third in at once
+    {
+      const Run r = J("ws_h_h2");
+      expect(r, 0, {0, 2, 4, 6, 8, 10}, "ws_h h2 warp 0");
+      expect(r, 1, {1, 3, 5, 7, 9, 11}, "ws_h h2 warp 1");
+      expect(r, 2, {12, 13, 14}, "ws_h h2 warp 2");
+      const Run q = J("ws_h_h1");
+      expect(q, 0, {0, 5, 7, 9, 11, 13}, "ws_h h1 warp 0");
+      expect(q, 1, {1, 6, 8, 10, 12, 14}, "ws_h h1 warp 1");
+      expect(q, 2, {2, 3, 4}, "ws_h h1 warp 2");
+    }
+    // yielded order 5: key = position * T + cycles since the yield,
+    // larger first, ties to the higher position; three yielded warps
+    // ready at cycle 16 with ages 15, 11, 8 at positions 0, 1, 2
+    {
+      auto third = [&](const char* name, std::uint64_t c0,
+                       std::uint64_t c1, std::uint64_t c2) {
+        const Run r = J(name);
+        check(at(r, 0, 2) == c0, name, c0, at(r, 0, 2));
+        check(at(r, 1, 2) == c1, name, c1, at(r, 1, 2));
+        check(at(r, 2, 2) == c2, name, c2, at(r, 2, 2));
+      };
+      third("ws_v7_t1", 16, 17, 18);    // keys 15, 12, 10: 0, 1, 2
+      third("ws_v7_t3", 16, 18, 17);    // keys 15, 14, 14: 0, then 2, 1
+      third("ws_v7_t16", 18, 17, 16);   // keys 15, 27, 40: 2, 1, 0
+      expect_engine_error(dir + "/ws_v7_t0.job",
+                          "unsupported:scheduler:yield_position_cycles",
+                          "ws yielded order 5 with T 0 refused");
+    }
+    expect_engine_error(dir + "/ws_slots2.job",
+                        "unsupported:scheduler:issue_slots",
+                        "ws issue_slots 2 refused");
+  }
+  // ---- C2: LDGSTS write barrier ------------------------------------
+  {
+    auto reason_at = [](const Ledger& l, std::uint64_t pc,
+                        const char* r) {
+      const auto it = l.res.find({pc, r});
+      return it == l.res.end() ? 0 : it->second;
+    };
+    std::vector<cyclescope::WarpState> warps;
+    cyclescope::ResultStats st;
+    const std::string tsv = dir + "/c2_ldgsts_wbar.stall.tsv";
+    run_ledger("c2_ldgsts_wbar", tsv, &warps, &st);
+    const Ledger l = read_ledger(tsv);
+    check(reason_at(l, 0x1010, "barrier:LDGSTS") == 35,
+          "c2 LDGSTS wbar holds IADD3", 35,
+          reason_at(l, 0x1010, "barrier:LDGSTS"));
+    const Run r = J("c2_ldgsts_no_wbar");
+    check(at(r, 0, 1) == at(r, 0, 0) + 15, "c2 sbw=7 does not stall",
+          at(r, 0, 0) + 15, at(r, 0, 1));
+  }
+  // ---- S2: UTMACMDFLUSH bulk-commit read barrier -------------------
+  {
+    auto reason_at = [](const Ledger& l, std::uint64_t pc,
+                        const char* r) {
+      const auto it = l.res.find({pc, r});
+      return it == l.res.end() ? 0 : it->second;
+    };
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/s2_utmacmdflush_rbar.stall.tsv";
+      run_ledger("s2_utmacmdflush_rbar", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1020, "barrier:UTMACMDFLUSH:read") == 31,
+            "s2 UTMACMDFLUSH rbar holds waiter", 31,
+            reason_at(l, 0x1020, "barrier:UTMACMDFLUSH:read"));
+      const Run r = J("s2_utmacmdflush_rbar");
+      check(at(r, 0, 2) == at(r, 0, 0) + 40,
+            "s2 waiter issues at bulk group completion",
+            at(r, 0, 0) + 40, at(r, 0, 2));
+    }
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/s2_utmacmdflush_empty_no_rbar.stall.tsv";
+      run_ledger("s2_utmacmdflush_empty_no_rbar", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1010, "barrier:UTMACMDFLUSH:read") == 0,
+            "s2 empty UTMACMDFLUSH does not raise rbar", 0,
+            reason_at(l, 0x1010, "barrier:UTMACMDFLUSH:read"));
+      const Run r = J("s2_utmacmdflush_empty_no_rbar");
+      check(at(r, 0, 1) == at(r, 0, 0) + 8,
+            "s2 empty UTMACMDFLUSH does not stall waiter",
+            at(r, 0, 0) + 8, at(r, 0, 1));
+    }
+    {
+      const Run r = J("s2_utmacmdflush_double_buf");
+      check(at(r, 0, 4) == at(r, 0, 0) + 40,
+            "s2 double-buffered waiter wakes on group 1 only",
+            at(r, 0, 0) + 40, at(r, 0, 4));
+    }
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv =
+          dir + "/s2_utmacmdflush_wg_elected_first.stall.tsv";
+      run_ledger("s2_utmacmdflush_wg_elected_first", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1030, "barrier:UTMACMDFLUSH:read") > 50,
+            "s2 wg elected first stalls both warps on UTMACMDFLUSH", 59,
+            reason_at(l, 0x1030, "barrier:UTMACMDFLUSH:read"));
+      const Run r = J("s2_utmacmdflush_wg_elected_first");
+      check(at(r, 1, 2) == at(r, 0, 0) + 40,
+            "s2 wg elected first sibling wakes at bulk group completion",
+            at(r, 0, 0) + 40, at(r, 1, 2));
+    }
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv =
+          dir + "/s2_utmacmdflush_wg_sibling_first.stall.tsv";
+      run_ledger("s2_utmacmdflush_wg_sibling_first", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1030, "barrier:UTMACMDFLUSH:read") > 50,
+            "s2 wg sibling first stalls both warps on UTMACMDFLUSH", 64,
+            reason_at(l, 0x1030, "barrier:UTMACMDFLUSH:read"));
+      const Run r = J("s2_utmacmdflush_wg_sibling_first");
+      check(at(r, 1, 1) == at(r, 0, 1) + 40,
+            "s2 wg sibling first wakes at elected bulk group completion",
+            at(r, 0, 1) + 40, at(r, 1, 1));
+    }
+    {
+      const Run r = J("s2_utmacmdflush_wg_isolated");
+      check(at(r, 0, 2) == at(r, 0, 0) + 40,
+            "s2 wg isolated WG0 waiter wakes at bulk group completion",
+            at(r, 0, 0) + 40, at(r, 0, 2));
+      check(at(r, 1, 2) == at(r, 1, 1) + 8,
+            "s2 wg isolated WG1 does not stall on WG0 bulk group",
+            at(r, 1, 1) + 8, at(r, 1, 2));
+    }
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv =
+          dir + "/s2_utmacmdflush_wg_two_elected.stall.tsv";
+      run_ledger("s2_utmacmdflush_wg_two_elected", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1030, "barrier:UTMACMDFLUSH:read") > 200,
+            "s2 wg two elected stalls all 4 warps on UTMACMDFLUSH", 246,
+            reason_at(l, 0x1030, "barrier:UTMACMDFLUSH:read"));
+      const Run r = J("s2_utmacmdflush_wg_two_elected");
+      const std::uint64_t target = at(r, 2, 1) + 70;
+      check(at(r, 0, 3) == target,
+            "s2 wg two elected warp 0 wakes at max completion", target,
+            at(r, 0, 3));
+      check(at(r, 1, 1) == target,
+            "s2 wg two elected warp 1 wakes at max completion", target,
+            at(r, 1, 1));
+      check(at(r, 2, 3) == target,
+            "s2 wg two elected warp 2 wakes at max completion", target,
+            at(r, 2, 3));
+      check(at(r, 3, 2) == target,
+            "s2 wg two elected warp 3 wakes at max completion", target,
+            at(r, 3, 2));
+    }
+    {  // WP-2: warpgroup bulk group sharing across DEPBAR.LE SB0, 0
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/s2_bulk_wg_elected.stall.tsv";
+      run_ledger("s2_bulk_wg_elected", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1040, "async_group_wait") == 192,
+            "wp2 elected all 4 warps wait in async_group_wait on BAR", 192,
+            reason_at(l, 0x1040, "async_group_wait"));
+      check(reason_at(l, 0x1050, "cta_barrier") == 24,
+            "wp2 elected uniform 6-cyc BAR release across 4 warps (0 skew)",
+            24, reason_at(l, 0x1050, "cta_barrier"));
+      const Run r = J("s2_bulk_wg_elected");
+      for (int w = 0; w < 4; ++w)
+        check(at(r, w, 2) == 50, "wp2 elected DEPBAR issues at 50",
+              50, at(r, w, 2));
+    }
+    {  // WP-2: non-elected UTMACMDFLUSH must not push empty groups (n=1)
+      const Run r = J("s2_bulk_wg_keep1");
+      for (int w = 0; w < 4; ++w) {
+        check(at(r, w, 2) == 2, "wp2 keep1 round 1 passes at 2",
+              2, at(r, w, 2));
+        check(at(r, w, 5) == 50, "wp2 keep1 round 2 waits for group 1",
+              50, at(r, w, 5));
+      }
+    }
+    {  // WP-2: warpgroup 1 in same CTA is isolated from warpgroup 0 bulk
+      const Run r = J("s2_bulk_wg_isolated");
+      check(at(r, 1, 1) == 1, "wp2 wg1 DEPBAR passes immediately",
+            1, at(r, 1, 1));
+    }
+    {  // Topic 1: per-warp STG EXIT drain vs ALU hide vs UTMASTG WG scope
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t1_exit_stg_drain.stall.tsv";
+      run_ledger("t1_exit_stg_drain", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(warps.size() == 2 && warps[0].done_cycle >= 68 &&
+                warps[0].done_cycle <= 74,
+            "t1 stg drain warp 0 done at store_drain + tail", 71,
+            warps.empty() ? 0 : warps[0].done_cycle);
+      check(reason_at(l, 0x1040, "exit_drain") >= 50,
+            "t1 stg drain warp 0 exit_drain matches store_drain", 55,
+            reason_at(l, 0x1040, "exit_drain"));
+      check(reason_at(l, 0x2010, "exit_drain") == 7,
+            "t1 stg drain warp 1 stays at exit_tail", 7,
+            reason_at(l, 0x2010, "exit_drain"));
+    }
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t1_exit_stg_hidden_by_alu.stall.tsv";
+      run_ledger("t1_exit_stg_hidden_by_alu", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x10a0, "exit_drain") == 7,
+            "t1 stg hidden by ALU keeps exit_drain at tail", 7,
+            reason_at(l, 0x10a0, "exit_drain"));
+    }
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t1_exit_utmastg_wg_scope.stall.tsv";
+      run_ledger("t1_exit_utmastg_wg_scope", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(warps.size() == 4 && warps[0].done_cycle >= 84 &&
+                warps[0].done_cycle <= 92,
+            "t1 utmastg issuer warp 0 drains until bulk completion + tail",
+            87, warps.empty() ? 0 : warps[0].done_cycle);
+      check(reason_at(l, 0x1020, "exit_drain") >= 65,
+            "t1 utmastg issuer warp 0 exit_drain >= 65", 72,
+            reason_at(l, 0x1020, "exit_drain"));
+      for (int k = 1; k < 4; ++k)
+        check(warps[k].done_cycle < 30,
+              "t1 utmastg non-issuing warp exits without draining bulk", 15,
+              warps[k].done_cycle);
+      check(reason_at(l, 0x2020, "exit_drain") == 21,
+            "t1 utmastg non-issuing warps total exit_drain = 3 * 7", 21,
+            reason_at(l, 0x2020, "exit_drain"));
+    }
+    {  // Topic 2: BAR.SYNC Model B per-CTA arrival server + DEFER_BLOCKING split
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t2_ctabar_sim_w4.stall.tsv";
+      run_ledger("t2_ctabar_sim_w4", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1010, "control_floor") == 16,
+            "t2 sim w4 4*4 wait split on LDC", 16,
+            reason_at(l, 0x1010, "control_floor"));
+      check(reason_at(l, 0x1010, "cta_barrier") == 60,
+            "t2 sim w4 4*(20-5) cta_barrier release=ceil(6+14)", 60,
+            reason_at(l, 0x1010, "cta_barrier"));
+    }
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t2_ctabar_late_w4.stall.tsv";
+      run_ledger("t2_ctabar_late_w4", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x2010, "control_floor") == 4,
+            "t2 late w4 late warp wait split=4", 4,
+            reason_at(l, 0x2010, "control_floor"));
+      check(reason_at(l, 0x2010, "cta_barrier") == 9,
+            "t2 late w4 late warp cta_barrier=9 (flat 14-5)", 9,
+            reason_at(l, 0x2010, "cta_barrier"));
+      check(reason_at(l, 0x1010, "cta_barrier") == 177,
+            "t2 late w4 early 3 warps cta_barrier=3*59", 177,
+            reason_at(l, 0x1010, "cta_barrier"));
+    }
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t2_ctabar_split_w4.stall.tsv";
+      run_ledger("t2_ctabar_split_w4", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x2010, "control_floor") == 8,
+            "t2 split w4 late 2 warps wait split=2*4", 8,
+            reason_at(l, 0x2010, "control_floor"));
+      check(reason_at(l, 0x2010, "cta_barrier") == 22,
+            "t2 split w4 late 2 warps cta_barrier=2*(66-55)=22", 22,
+            reason_at(l, 0x2010, "cta_barrier"));
+    }
+    {
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t2_ctabar_two_ctas.stall.tsv";
+      run_ledger("t2_ctabar_two_ctas", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1010, "cta_barrier") == 60,
+            "t2 two ctas cta0 cta_barrier=60", 60,
+            reason_at(l, 0x1010, "cta_barrier"));
+      check(reason_at(l, 0x2010, "cta_barrier") == 60,
+            "t2 two ctas cta1 cta_barrier=60 (independent server)", 60,
+            reason_at(l, 0x2010, "cta_barrier"));
+    }
+    {  // Topic 3: wb-carried FENCE separated by 25 FILLs has 0 stall on FILLs & BAR
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t3_fence_wb_sep.stall.tsv";
+      run_ledger("t3_fence_wb_sep", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(st.cycles == 27, "t3 wb sep cycles=27", 27, st.cycles);
+      check(reason_at(l, 0x1010, "barrier:FENCE.VIEW.ASYNC.S") == 0,
+            "t3 wb sep no stall on fills", 0,
+            reason_at(l, 0x1010, "barrier:FENCE.VIEW.ASYNC.S"));
+      check(reason_at(l, 0x1020, "barrier:FENCE.VIEW.ASYNC.S") == 0,
+            "t3 wb sep elapsed BAR wait=0", 0,
+            reason_at(l, 0x1020, "barrier:FENCE.VIEW.ASYNC.S"));
+    }
+    {  // Topic 3: CTA-wide non-clearing FENCE — both warp 0 & warp 1 wait on warp 2 STS
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t3_fence_cta_nonclearing.stall.tsv";
+      run_ledger("t3_fence_cta_nonclearing", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1010, "control:membar:MEMBAR.ALL.CTA") == 2,
+            "t3 nonclearing w0 clean membar extra=2", 2,
+            reason_at(l, 0x1010, "control:membar:MEMBAR.ALL.CTA"));
+      check(reason_at(l, 0x1030, "barrier:FENCE.VIEW.ASYNC.S") == 52,
+            "t3 nonclearing w0 BAR wait=52", 52,
+            reason_at(l, 0x1030, "barrier:FENCE.VIEW.ASYNC.S"));
+      check(reason_at(l, 0x2030, "barrier:FENCE.VIEW.ASYNC.S") == 52,
+            "t3 nonclearing w1 BAR wait=52", 52,
+            reason_at(l, 0x2030, "barrier:FENCE.VIEW.ASYNC.S"));
+    }
+    {  // Topic 3: SM-scoped FENCE completion serialization (service_interval=1.0)
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t3_fence_sm_serialize.stall.tsv";
+      run_ledger("t3_fence_sm_serialize", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1020, "barrier:FENCE.VIEW.ASYNC.S") == 86,
+            "t3 sm serialize 4 warps total BAR wait=20+21+22+23=86", 86,
+            reason_at(l, 0x1020, "barrier:FENCE.VIEW.ASYNC.S"));
+    }
+    {  // Topic 3: MEMBAR.ALL.CTA subsumes earlier STS read barriers <= drain floor
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t3_membar_subsumes_sts_rbar.stall.tsv";
+      run_ledger("t3_membar_subsumes_sts_rbar", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1020, "barrier:STS:read") == 0,
+            "t3 membar subsumes STS rbar", 0,
+            reason_at(l, 0x1020, "barrier:STS:read"));
+      check(reason_at(l, 0x1020, "control:membar:MEMBAR.ALL.CTA") == 80,
+            "t3 membar drain on NOP wt=0x3f = 80", 80,
+            reason_at(l, 0x1020, "control:membar:MEMBAR.ALL.CTA"));
+    }
+    {  // Topic 4: LDSM behind 10 STS waits on warp_queue:mio and res=20 after release
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t4_ldsm_sts_queue.stall.tsv";
+      run_ledger("t4_ldsm_sts_queue", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x10a0, "warp_queue:mio") == 11,
+            "t4 ldsm after 10 STS warp_queue:mio=11", 11,
+            reason_at(l, 0x10a0, "warp_queue:mio"));
+      check(reason_at(l, 0x10b0, "barrier:LDSM") == 116,
+            "t4 ldsm reader barrier:LDSM=116", 116,
+            reason_at(l, 0x10b0, "barrier:LDSM"));
+    }
+    {  // Topic 4: S2R behind 10 STS waits on warp_queue:mio and res=14.7 after release
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t4_s2r_sts_queue.stall.tsv";
+      run_ledger("t4_s2r_sts_queue", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x10a0, "warp_queue:mio") == 11,
+            "t4 s2r after 10 STS warp_queue:mio=11", 11,
+            reason_at(l, 0x10a0, "warp_queue:mio"));
+      check(reason_at(l, 0x10b0, "barrier:S2R") == 105,
+            "t4 s2r reader barrier:S2R=105", 105,
+            reason_at(l, 0x10b0, "barrier:S2R"));
+    }
+    {  // Topic 4: LDGSTS read_after_release_cycles=0.5 holds read barrier until 12
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t4_ldgsts_rb_queue.stall.tsv";
+      run_ledger("t4_ldgsts_rb_queue", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      std::uint64_t rb_cyc = 0;
+      for (const auto& [k, v] : l.res) {
+        if (k.first == 0x1010 && k.second.rfind("barrier:LDGSTS", 0) == 0 &&
+            k.second.size() >= 5 &&
+            k.second.compare(k.second.size() - 5, 5, ":read") == 0)
+          rb_cyc += v;
+      }
+      check(rb_cyc == 10, "t4 ldgsts rb VIADD waits 10 cyc", 10, rb_cyc);
+    }
+    {  // Topic 4: UTMALDG command queue + read_after_release_cycles=3.0 holds UR rb until 11
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t4_tma_queue_rb.stall.tsv";
+      run_ledger("t4_tma_queue_rb", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x1020, "barrier:UTMALDG:read") == 9,
+            "t4 tmald rb UIADD3 waits 9 cyc", 9,
+            reason_at(l, 0x1020, "barrier:UTMALDG:read"));
+    }
+    {  // Topic 4: 6 UTMASTG + UTMACMDFLUSH qd=3 stalls 11 cyc warp_queue:mio (#5/#6/flush)
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t4_tmast_cmd_queue_backpressure.stall.tsv";
+      run_ledger("t4_tmast_cmd_queue_backpressure", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x10d0, "warp_queue:mio") == 3,
+            "t4 tmast #5 warp_queue:mio=3", 3,
+            reason_at(l, 0x10d0, "warp_queue:mio"));
+      check(reason_at(l, 0x10e0, "warp_queue:mio") == 5,
+            "t4 tmast #6 warp_queue:mio=5", 5,
+            reason_at(l, 0x10e0, "warp_queue:mio"));
+      check(reason_at(l, 0x10f0, "warp_queue:mio") == 5,
+            "t4 tmast flush warp_queue:mio=5", 5,
+            reason_at(l, 0x10f0, "warp_queue:mio"));
+    }
+    {  // Topic 4: predicated-off LDS enters bounded MIO queue after 10 STS
+      std::vector<cyclescope::WarpState> warps;
+      cyclescope::ResultStats st;
+      const std::string tsv = dir + "/t4_pred_off_lds_queue.stall.tsv";
+      run_ledger("t4_pred_off_lds_queue", tsv, &warps, &st);
+      const Ledger l = read_ledger(tsv);
+      check(reason_at(l, 0x10a0, "warp_queue:mio") == 2,
+            "t4 pred-off LDS waits 2 cyc on warp_queue:mio", 2,
+            reason_at(l, 0x10a0, "warp_queue:mio"));
+    }
   }
   if (failures) {
     std::fprintf(stderr, "%d check(s) failed\n", failures);

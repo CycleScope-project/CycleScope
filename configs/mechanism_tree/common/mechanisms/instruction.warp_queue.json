@@ -1,5 +1,5 @@
 {
- "doc": "Per-warp queue behind mio_throttle / lg_throttle (warp_queue protocol Q1-Q4). A member instruction (STS, LDS, SHFL.IDX, SHFL.BFLY, LDG, STG; not predicated off, not a remote shared access) is an entry of its warp's queue from issue until its release; it cannot issue while queue_depth_count entries are unreleased. One release server per warp: start = max(free, issue + start_latency_cycles + start_interval_ratio * release_interval_cycles), release = start + release_interval_cycles, free = release (fractions kept). is_global_entry selects the ledger reason (warp_queue:lg when the waiting instruction and every unreleased entry are global, else warp_queue:mio). has_chain_turn: the entry also takes a turn of release_interval_cycles in the warp's return chain 1 (stores; the result time of the store itself is unchanged). The width partition is the operand width of the lane (bytes) from the capture; LDS / LDG / SHFL release intervals do not depend on it. SM level (warp_queue v2 S1-S4): sm_start_interval_cycles is the length of the slot a release needs in its (SM, operation class) server (0 = none; an STG takes it only on the store fast path: a global store of at least 4 bytes per lane inside one 128-byte line, the line the warp's previous global store wrote, which skips the store buffer); sm_depth_count bounds the unreleased entries of all warps of an SM (0 = no bound); result_after_release_cycles floors the result of a member load at release + c (0 = none).",
+ "doc": "Per-warp and per-SM queue behind mio_throttle / lg_throttle (warp_queue protocol v1/v2 Q1-Q4, S1-S4 + mio_tma_queue v1 T4-1..T4-5). Partitioned first by predicated_on [0, 1] so predicated-off instances enter the bounded MIO/LG queue with sm_start_interval_cycles=0. Members under predicated_on=1: STS, LDS, SHFL.IDX, SHFL.BFLY, LDG, STG, LDSM, STSM, S2R, LDGSTS, LDGDEPBAR, and TMA command ops (UTMALDG, UTMASTG, UTMAREDG, UBLKCP, UBLKRED, UTMACMDFLUSH; queue_depth_count=3, start_latency_cycles=2.0, release_interval_cycles=6.0). read_after_release_cycles (timing_row field 39) floors scoreboard_read release at ceil(queue_release + c) for LDGSTS (0.5) and TMA issue ops (3.0).",
  "program": {
   "event": "issue",
   "operation_classes": [
@@ -8,42 +8,61 @@
    "SHFL.IDX",
    "SHFL.BFLY",
    "LDG",
-   "STG"
+   "STG",
+   "LDSM",
+   "STSM",
+   "S2R",
+   "LDGSTS",
+   "LDGDEPBAR",
+   "UTMALDG",
+   "UTMASTG",
+   "UTMAREDG",
+   "UBLKCP",
+   "UBLKRED",
+   "UTMACMDFLUSH"
   ],
   "parameter_schema": "timing_row",
   "timing_kind": "warp_queue_entry"
  },
  "root": {
-  "partition_axis": "operation_class",
+  "partition_axis": "predicated_on",
   "partition_domain": [
-   "STS",
-   "LDS",
-   "SHFL.IDX",
-   "SHFL.BFLY",
-   "LDG",
-   "STG"
+   0,
+   1
   ],
   "children": [
    {
     "guard": {
-     "axis": "operation_class",
+     "axis": "predicated_on",
      "operator": "eq",
-     "value": "STS"
+     "value": 0
     },
-    "partition_axis": "width_bytes",
+    "partition_axis": "operation_class",
     "partition_domain": [
-     0,
-     4294967295
+     "STS",
+     "LDS",
+     "SHFL.IDX",
+     "SHFL.BFLY",
+     "LDG",
+     "STG",
+     "LDSM",
+     "STSM",
+     "S2R",
+     "LDGSTS",
+     "LDGDEPBAR",
+     "UTMALDG",
+     "UTMASTG",
+     "UTMAREDG",
+     "UBLKCP",
+     "UBLKRED",
+     "UTMACMDFLUSH"
     ],
     "children": [
      {
       "guard": {
-       "axis": "width_bytes",
-       "operator": "range",
-       "value": [
-        0,
-        4
-       ]
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "STS"
       },
       "parameter": {
        "fields": "device"
@@ -51,12 +70,9 @@
      },
      {
       "guard": {
-       "axis": "width_bytes",
-       "operator": "range",
-       "value": [
-        5,
-        8
-       ]
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDS"
       },
       "parameter": {
        "fields": "device"
@@ -64,12 +80,149 @@
      },
      {
       "guard": {
-       "axis": "width_bytes",
-       "operator": "range",
-       "value": [
-        9,
-        4294967295
-       ]
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "SHFL.IDX"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "SHFL.BFLY"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDG"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "STG"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDSM"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "STSM"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "S2R"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDGSTS"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDGDEPBAR"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UTMALDG"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UTMASTG"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UTMAREDG"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UBLKCP"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UBLKRED"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UTMACMDFLUSH"
       },
       "parameter": {
        "fields": "device"
@@ -79,64 +232,89 @@
    },
    {
     "guard": {
-     "axis": "operation_class",
+     "axis": "predicated_on",
      "operator": "eq",
-     "value": "LDS"
+     "value": 1
     },
-    "parameter": {
-     "fields": "device"
-    }
-   },
-   {
-    "guard": {
-     "axis": "operation_class",
-     "operator": "eq",
-     "value": "SHFL.IDX"
-    },
-    "parameter": {
-     "fields": "device"
-    }
-   },
-   {
-    "guard": {
-     "axis": "operation_class",
-     "operator": "eq",
-     "value": "SHFL.BFLY"
-    },
-    "parameter": {
-     "fields": "device"
-    }
-   },
-   {
-    "guard": {
-     "axis": "operation_class",
-     "operator": "eq",
-     "value": "LDG"
-    },
-    "parameter": {
-     "fields": "device"
-    }
-   },
-   {
-    "guard": {
-     "axis": "operation_class",
-     "operator": "eq",
-     "value": "STG"
-    },
-    "partition_axis": "width_bytes",
+    "partition_axis": "operation_class",
     "partition_domain": [
-     0,
-     4294967295
+     "STS",
+     "LDS",
+     "SHFL.IDX",
+     "SHFL.BFLY",
+     "LDG",
+     "STG",
+     "LDSM",
+     "STSM",
+     "S2R",
+     "LDGSTS",
+     "LDGDEPBAR",
+     "UTMALDG",
+     "UTMASTG",
+     "UTMAREDG",
+     "UBLKCP",
+     "UBLKRED",
+     "UTMACMDFLUSH"
     ],
     "children": [
      {
       "guard": {
-       "axis": "width_bytes",
-       "operator": "range",
-       "value": [
-        0,
-        4
-       ]
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "STS"
+      },
+      "partition_axis": "width_bytes",
+      "partition_domain": [
+       0,
+       4294967295
+      ],
+      "children": [
+       {
+        "guard": {
+         "axis": "width_bytes",
+         "operator": "range",
+         "value": [
+          0,
+          4
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "width_bytes",
+         "operator": "range",
+         "value": [
+          5,
+          8
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "width_bytes",
+         "operator": "range",
+         "value": [
+          9,
+          4294967295
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDS"
       },
       "parameter": {
        "fields": "device"
@@ -144,12 +322,9 @@
      },
      {
       "guard": {
-       "axis": "width_bytes",
-       "operator": "range",
-       "value": [
-        5,
-        8
-       ]
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "SHFL.IDX"
       },
       "parameter": {
        "fields": "device"
@@ -157,12 +332,311 @@
      },
      {
       "guard": {
-       "axis": "width_bytes",
-       "operator": "range",
-       "value": [
-        9,
-        4294967295
-       ]
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "SHFL.BFLY"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDG"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "STG"
+      },
+      "partition_axis": "width_bytes",
+      "partition_domain": [
+       0,
+       4294967295
+      ],
+      "children": [
+       {
+        "guard": {
+         "axis": "width_bytes",
+         "operator": "range",
+         "value": [
+          0,
+          4
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "width_bytes",
+         "operator": "range",
+         "value": [
+          5,
+          8
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "width_bytes",
+         "operator": "range",
+         "value": [
+          9,
+          4294967295
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDSM"
+      },
+      "partition_axis": "matrix_count",
+      "partition_domain": [
+       0,
+       4294967295
+      ],
+      "children": [
+       {
+        "guard": {
+         "axis": "matrix_count",
+         "operator": "range",
+         "value": [
+          0,
+          1
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "matrix_count",
+         "operator": "range",
+         "value": [
+          2,
+          2
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "matrix_count",
+         "operator": "range",
+         "value": [
+          3,
+          4294967295
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "STSM"
+      },
+      "partition_axis": "matrix_count",
+      "partition_domain": [
+       0,
+       4294967295
+      ],
+      "children": [
+       {
+        "guard": {
+         "axis": "matrix_count",
+         "operator": "range",
+         "value": [
+          0,
+          1
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "matrix_count",
+         "operator": "range",
+         "value": [
+          2,
+          2
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "matrix_count",
+         "operator": "range",
+         "value": [
+          3,
+          4294967295
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "S2R"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDGSTS"
+      },
+      "partition_axis": "width_bytes",
+      "partition_domain": [
+       0,
+       4294967295
+      ],
+      "children": [
+       {
+        "guard": {
+         "axis": "width_bytes",
+         "operator": "range",
+         "value": [
+          0,
+          4
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "width_bytes",
+         "operator": "range",
+         "value": [
+          5,
+          8
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       },
+       {
+        "guard": {
+         "axis": "width_bytes",
+         "operator": "range",
+         "value": [
+          9,
+          4294967295
+         ]
+        },
+        "parameter": {
+         "fields": "device"
+        }
+       }
+      ]
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "LDGDEPBAR"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UTMALDG"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UTMASTG"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UTMAREDG"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UBLKCP"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UBLKRED"
+      },
+      "parameter": {
+       "fields": "device"
+      }
+     },
+     {
+      "guard": {
+       "axis": "operation_class",
+       "operator": "eq",
+       "value": "UTMACMDFLUSH"
       },
       "parameter": {
        "fields": "device"
@@ -201,6 +675,9 @@
    "kind": "constant"
   },
   "result_after_release_cycles": {
+   "kind": "constant"
+  },
+  "read_after_release_cycles": {
    "kind": "constant"
   }
  }

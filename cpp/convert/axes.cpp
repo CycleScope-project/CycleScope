@@ -355,6 +355,25 @@ AxVal f_branch_taken(const StaticInfo &s, const DynOps *,
   return AxVal::iv(ctx.next_static_pc == s.pc + 16 ? 0 : 1);
 }
 
+AxVal f_branch_divergent(const StaticInfo &, const DynOps *d,
+                         AxisCtx &ctx) {
+  if (!d || !ctx.has_next_active_mask) return AxVal::iv(0);
+  const std::uint32_t am = d->active_mask;
+  const std::uint32_t nam = ctx.next_active_mask;
+  return AxVal::iv((nam != 0 && nam != am && (nam & ~am) == 0) ? 1 : 0);
+}
+
+AxVal f_control_register_target(const StaticInfo &s, const DynOps *,
+                                AxisCtx &) {
+  for (const auto &tok : toks(s)) {
+    std::istringstream iss(tok);
+    std::string sub;
+    while (iss >> sub)
+      if (source_class(sub) == "gpr") return AxVal::iv(1);
+  }
+  return AxVal::iv(0);
+}
+
 AxVal f_umma_kind(const StaticInfo &s, const DynOps *d, AxisCtx &) {
   const auto opc = upper(s.opcode);
   const auto root = opc.substr(0, opc.find('.'));
@@ -1007,6 +1026,7 @@ AxVal axis_value(const std::string &name, const StaticInfo &st,
       {"shared_wavefronts", f_shared_wavefronts},
       {"atomic_same_address_lanes", f_atomic_same_address_lanes},
       {"branch_direction", f_branch_direction},
+      {"branch_divergent", f_branch_divergent},
       {"branch_taken", f_branch_taken},
       {"cache_line_count", f_cache_line_count},
       {"cache_policy", f_cache_policy},
@@ -1019,6 +1039,7 @@ AxVal axis_value(const std::string &name, const StaticInfo &st,
          return f_control_key("control_participating_warps", d, c);
        }},
       {"control_path_count", f_control_path_count},
+      {"control_register_target", f_control_register_target},
       {"copies_per_group", f_copies_per_group},
       {"cta_group", f_cta_group},
       {"datatype", f_datatype},
@@ -1149,6 +1170,7 @@ AxVal axis_value(const std::string &name, const StaticInfo &st,
       "branch_direction",
       "cache_policy",
       "constant_source_count",
+      "control_register_target",
       "datatype",
       "declared_math_warpgroups",
       "execution_unit",

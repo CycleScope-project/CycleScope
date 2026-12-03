@@ -30,11 +30,17 @@ void HopperModule::on_load(Simulator& s) {
   }
   pf_sm_until_.assign(s.job().launch.sm_count, 0.0);
   pf_smsp_until_.assign(s.job().launch.sm_count, {});
+  pf_warp_until_.assign(s.job().warps.size(), 0.0);
+  pf_membar_drained_.assign(s.job().warps.size(), false);
   steal_cycles_.assign(s.job().warps.size(), 0);
   steal_reuse_floor_.assign(s.job().warps.size(), 0);
   steal_coresident_.assign(s.job().warps.size(), false);
   steal_rs_.assign(s.job().warps.size(), false);
   sm_inflight_.assign(s.job().launch.sm_count, {});
+  sm_steal_window_.assign(s.job().launch.sm_count, {});
+  deferred_ops_.assign(s.job().warps.size(), 0);
+  unlaunched_groups_.assign(s.job().warps.size(), 0);
+  arrive_meet_.assign(s.job().warps.size(), false);
   // schema-29 proxy_fence leaf (initialization USES)
   for (std::uint64_t ui = 0; ui < s.job().uses.size(); ++ui) {
     const auto& u = s.job().uses[ui];
@@ -51,6 +57,19 @@ void HopperModule::on_load(Simulator& s) {
         f, PF::QUEUE_CAPACITY_BYTES, 0.0));
   }
   if (!pf_enabled_) ++tele_[kProxyFenceDisabled];
+  // wgmma_timing v3 S1 + wgmma_dispatch_v2: the read-stage steal applies to
+  // fma_smsp, fmaheavy_smsp, and alu_smsp
+  tmpl_steal_unit_.assign(s.job().templates.size(), false);
+  for (std::size_t ti = 0; ti < s.job().templates.size(); ++ti) {
+    const auto& t = s.job().templates[ti];
+    const auto& svc = s.service_fields(t);
+    const std::uint32_t res = s.service_resource(t, svc, 0);
+    const char* un = res == kNone32 ? nullptr : s.stall_unit_name(res);
+    if (!un) continue;
+    const std::string_view u = un;
+    tmpl_steal_unit_[ti] =
+        u == "fma_smsp" || u == "fmaheavy_smsp" || u == "alu_smsp";
+  }
 }
 
 // proxy_fence inflight object = a synchronous shared store: MACC
@@ -93,22 +112,28 @@ bool HopperModule::instance_ready(
   return handoff_ready(s, w, inst);
 }
 
-// wgmma issue steal (protocol-v5 C3+C7+R): the warp issues under a
-// per-instruction floor while its own warpgroup has a wgmma op in
-// flight; a .reuse-flagged issue uses reuse_floor, and rs ops add an
-// alternating extra cycle handled by the caller
+// wgmma issue steal (wgmma_dispatch_v2 + protocol-v5 C3+C7+R): SM-wide across
+// all warpgroups on the SM while any wgmma op is active [active_from, complete),
+// applying to fma_smsp, fmaheavy_smsp, and alu_smsp
 ArchitectureModule::IssueSteal HopperModule::issue_steal(
-    const Simulator& s, const WarpState& w) const {
+    const Simulator& s, const WarpState& w,
+    const InstructionTemplate& t) const {
   IssueSteal out;
-  if (w.warp_index >= steal_cycles_.size() ||
-      steal_cycles_[w.warp_index] == 0 ||
-      s.async_groups().pending_groups(AsyncGroups::kWgmma,
-                                      w.warp_index, s.now()) == 0)
+  if (w.sm >= sm_steal_window_.size() || sm_steal_window_[w.sm].empty())
     return out;
+  const auto ti = static_cast<std::size_t>(&t - s.job().templates.data());
+  if (ti >= tmpl_steal_unit_.size() || !tmpl_steal_unit_[ti])
+    return out;
+  const double now_d = static_cast<double>(s.now());
+  for (const auto& e : sm_steal_window_[w.sm]) {
+    if (e.active_from <= now_d && now_d < static_cast<double>(e.complete)) {
+      out.floor = std::max(out.floor, e.floor);
+      out.reuse_floor = std::max(out.reuse_floor, e.reuse_floor);
+      out.rs = out.rs || e.rs;
+    }
+  }
+  if (out.floor == 0) return out;
   ++steal_applied_;
-  out.floor = steal_cycles_[w.warp_index];
-  out.reuse_floor = steal_reuse_floor_[w.warp_index];
-  out.rs = steal_rs_[w.warp_index];
   return out;
 }
 
@@ -135,15 +160,25 @@ void HopperModule::on_instance_issue(
       return;
     case kSemaWarpgroupArrive:
       wg_open_[w.warp_index] = true;
+      if (w.warp_index < arrive_meet_.size())
+        arrive_meet_[w.warp_index] = true;
       return;
     case kSemaDescriptorVisibility:
       if (sema.field[0] == 5 && pf_enabled_) {
-        // FENCE.VIEW.ASYNC.S / proxy fence: block until the SM's
-        // (and this SMSP's) queued shared stores have drained
+        // WP-3: MEMBAR.ALL.CTA (always emitted before FENCE.VIEW.ASYNC.S
+        // by ptxas for fence.proxy.async.shared::cta) already drained
+        // this warp's stores; do not double-charge proxy_fence latency
+        if (w.warp_index < pf_membar_drained_.size() &&
+            pf_membar_drained_[w.warp_index]) {
+          pf_membar_drained_[w.warp_index] = false;
+          return;
+        }
+        // standalone FENCE.VIEW.ASYNC.S / proxy fence: block until THIS
+        // warp's queued shared stores have drained (per-warp scope)
         double drain = static_cast<double>(s.now());
-        if (w.sm < pf_sm_until_.size()) {
-          drain = std::max(drain, pf_sm_until_[w.sm]);
-          drain = std::max(drain, pf_smsp_until_[w.sm][w.smsp % 4]);
+        if (w.warp_index < pf_warp_until_.size()) {
+          drain = std::max(drain, pf_warp_until_[w.warp_index]);
+          pf_warp_until_[w.warp_index] = 0.0;
         }
         s.block_warp(w, static_cast<std::uint64_t>(
             std::ceil(drain + pf_latency_)),
@@ -154,10 +189,23 @@ void HopperModule::on_instance_issue(
         ++tele_[kFenceBlocks];
       }
       return;
-    default:
+    default: {
+      const std::string_view cls =
+          s.job().strings.c_str() +
+          s.job().templates[inst.template_index].operation_class;
+      if (cls.rfind("MEMBAR.", 0) == 0 && cls.size() >= 4 &&
+          cls.compare(cls.size() - 4, 4, ".CTA") == 0) {
+        if (w.warp_index < pf_warp_until_.size()) {
+          pf_warp_until_[w.warp_index] = 0.0;
+          pf_membar_drained_[w.warp_index] = true;
+        }
+        return;
+      }
       break;
+    }
   }
-  // synchronous shared stores enter the proxy_fence drain FIFO
+  // synchronous shared stores enter the SM capacity ledger and this
+  // warp's per-warp proxy_fence drain FIFO
   if (pf_enabled_ && w.sm < pf_sm_until_.size()) {
     std::uint64_t bytes = 0;
     if (sync_shared_store(s, inst, sema, &bytes) && bytes) {
@@ -169,6 +217,14 @@ void HopperModule::on_instance_issue(
         auto& q = pf_smsp_until_[w.sm][w.smsp % 4];
         q = std::max(now, q) +
             static_cast<double>(bytes) / pf_smsp_drain_;
+      }
+      if (w.warp_index < pf_warp_until_.size()) {
+        const double rate = pf_smsp_drain_ > 0 ? pf_smsp_drain_ : pf_sm_drain_;
+        if (rate > 0)
+          pf_warp_until_[w.warp_index] =
+              std::max(now, pf_warp_until_[w.warp_index]) +
+              static_cast<double>(bytes) / rate;
+        pf_membar_drained_[w.warp_index] = false;
       }
     }
   }

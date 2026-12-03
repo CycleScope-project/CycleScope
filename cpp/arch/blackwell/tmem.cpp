@@ -3,6 +3,7 @@
 
 #include "arch/blackwell/module.hpp"
 
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 
@@ -20,6 +21,65 @@ bool tmem_dbg() {
   return on;
 }
 }  // namespace
+
+
+BlackwellModule::BarrierOverrides BlackwellModule::on_instance_barriers(
+    Simulator& s, WarpState& w, const InstructionInstance& inst,
+    const InstanceSemantics& sema, std::uint64_t /*finish_cycle*/) {
+  const std::uint64_t smsp_key =
+      (std::uint64_t(w.sm) << 8) | w.smsp;
+  if (sema.kind == kSemaTmemLoad) {
+    double lat = 0.0, svc = 0.0;
+    kind_lat_service(s, inst, 52, lat, svc);
+    if (lat <= 0.0 && svc <= 0.0) return {};
+    double& free = tmem_pipe_free_[smsp_key];
+    const double pstart = std::max(static_cast<double>(s.now()), free);
+    free = pstart + svc;
+    if (lat <= 0.0) return {};
+    const std::uint64_t done = static_cast<std::uint64_t>(
+        std::ceil(pstart + lat - 1e-9));
+    auto& until = sttm_until_[w.warp_index];
+    until = std::max(until, done);
+    return {done, 0};
+  }
+  if (sema.kind == kSemaTmemStore) {
+    double lat = 0.0, svc = 0.0;
+    kind_lat_service(s, inst, 53, lat, svc);
+    if (lat <= 0.0 && svc <= 0.0) return {};
+    double& free = tmem_pipe_free_[smsp_key];
+    const double pstart = std::max(static_cast<double>(s.now()), free);
+    free = pstart + svc;
+    const std::uint64_t done = static_cast<std::uint64_t>(
+        std::ceil(pstart + lat - 1e-9));
+    auto& until = sttm_until_[w.warp_index];
+    until = std::max(until, done);
+    if (sttm_rbar_lead_ > 0.0 && lat > 0.0) {
+      const std::uint64_t lead =
+          static_cast<std::uint64_t>(sttm_rbar_lead_);
+      const std::uint64_t floor =
+          static_cast<std::uint64_t>(pstart) + 1;
+      const std::uint64_t rready = done > lead
+          ? std::max<std::uint64_t>(floor, done - lead)
+          : floor;
+      return {0, rready};
+    }
+    return {};
+  }
+  if (sema.kind == kSemaTmemWaitStore) {
+    const auto& t = s.job().templates[inst.template_index];
+    if (empty_fence_cycles_ <= 0.0 || t.scoreboard_write >= 7)
+      return {};
+    std::uint64_t until = 0;
+    if (const auto it = sttm_until_.find(w.warp_index);
+        it != sttm_until_.end())
+      until = it->second;
+    return {std::max(s.now() +
+                         static_cast<std::uint64_t>(empty_fence_cycles_),
+                     until),
+            0};
+  }
+  return {};
+}
 
 bool BlackwellModule::tmem_alloc_ready(
     Simulator& s, WarpState& w, const InstanceSemantics& sema) {

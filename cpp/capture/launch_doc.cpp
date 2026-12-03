@@ -179,6 +179,8 @@ std::string launch_doc_json(const LaunchDocInput &in) {
   d["function_prior_launches"] =
       in.function_prior_launches ? Json(*in.function_prior_launches)
                                  : Json();
+  d["function_code_bytes"] =
+      in.function_code_bytes ? Json(*in.function_code_bytes) : Json();
   d["capture"] = in.case_dir;
   d["trace_sha256"] = in.trace_sha;
   d["dropped_polls"] = (long long)in.dropped_polls;

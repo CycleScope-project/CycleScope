@@ -54,7 +54,34 @@ class ClassMapping:
         if self.issue_pc_shift < 0:
             raise ValueError(f"unsupported:stall_issue_pc_shift:"
                              f"{self.issue_pc_shift} ({source})")
+        # optional: [{"reason": regex, "instructions": n, "evidence": ...,
+        # "source": ...}]; the cycles of a matching reason are booked n
+        # instructions behind the pc the ledger names (compare.py);
+        # first match wins, no match = 0
+        self.reason_pc_shifts = []
+        for entry in document.get("reason_pc_shift") or []:
+            if entry.get("evidence") not in ("hypothesis", "calibrated"):
+                raise ValueError(f"missing_fact:stall_rule_evidence:"
+                                 f"reason_pc_shift:{entry.get('reason')} "
+                                 f"({source})")
+            count = int(entry.get("instructions", 0))
+            if count < 0:
+                raise ValueError(f"unsupported:stall_reason_pc_shift:"
+                                 f"{count} ({source})")
+            self.reason_pc_shifts.append((re.compile(entry["reason"]),
+                                          count))
         self._cache: dict[tuple[str, str | None], str | None] = {}
+
+    def pc_shift(self, reason: str) -> int:
+        """Instructions behind the ledger's pc that `reason` is booked
+        on: issue_pc_shift for the issue cycle, else the first matching
+        reason_pc_shift entry, else 0."""
+        if reason == "issued":
+            return self.issue_pc_shift
+        for pattern, count in self.reason_pc_shifts:
+            if pattern.search(reason):
+                return count
+        return 0
 
     def rule_index(self, reason: str,
                    operation: str | None = None) -> int | None:

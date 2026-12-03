@@ -1,0 +1,62 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "tcgen05_queue_timing",
+ "version": 1,
+ "frozen_before_install": true,
+ "date": "2026-11-29",
+ "kind": "install (timing): cta_group::2 pair queue behind the per-warp L1, L1 head latency and per-kind drain; based on the tcgen05_queue v1 readings. The replay of the new engine has not been run or looked at when this is frozen; the hardware readings have.",
+ "devices": [
+  "b300"
+ ],
+ "model": "tools/microbench/tcgen05_queue/model.py is the reference model of the rules below; the engine must reproduce its per-command issue stalls on back-to-back sequences.",
+ "rules": {
+  "R1_L1_head": "The L1 head leaves at max(its own issue + head latency of its kind, previous departure of this warp + drain interval of ITS kind and cta_group) — the interval belongs to the departing entry, not to the one that left before it. Head latency: MMA and commit 13, copy 11 (both groups). Drain interval cta_group::1: MMA 6, copy 4, commit 6 (unchanged values); cta_group::2: MMA 7, block-scaled MMA 8, copy 4, commit 5.",
+  "R2_pair_queue": "A cta_group::2 command that leaves L1 takes a slot of the pair queue of its SM; the head stays in L1 while no slot is free. An MMA releases its slot 86 + 0.75 * operand_read cycles after its start, a copy 40 cycles after its start, a commit when every command that entered before it has started (assumption: no commit-heavy deep burst was measured). The queue accepts 15 commands; starting with the second release event of a busy period each release event adds one more usable slot, up to 2 (engine-side staging). A busy period starts when a command enters an empty pair queue. cta_group::1 commands do not use the pair queue and keep the L2 = 2 / operand-read-frontier rule of tmem_basic_timing v2; cta_group::2 commands still do not use the L2. A pair follower's MMA takes no slot.",
+  "R3_unchanged": "L1 depth 4, cta_group::1 L2 and its 36-cycle release, tensor beat, operand read rate, copy service, commit latency, HMMA: unchanged. No Hopper change."
+ },
+ "leaf_values": {
+  "blackwell.tmem (scope sm), source tcgen05_queue.b300.v1 (measured)": {
+   "tcgen05_l1_latency_cycles": "12.0 -> 13.0",
+   "tcgen05_l1_latency_copy_cycles": 11.0,
+   "tcgen05_l1_drain_mma_pair_cycles": 7.0,
+   "tcgen05_l1_drain_block_scaled_pair_cycles": 8.0,
+   "tcgen05_l1_drain_commit_pair_cycles": 5.0,
+   "tcgen05_pair_queue_depth": 15,
+   "tcgen05_pair_staging_depth": 2,
+   "tcgen05_pair_release_mma_cycles": 86.0,
+   "tcgen05_pair_release_mma_operand_read_ratio": 0.75,
+   "tcgen05_pair_release_copy_cycles": 40.0
+  }
+ },
+ "known_limits_before_install": [
+  "The first slot released after the queue fills is taken 7 (N=128) / 11 (N=256) cycles later than the model's release event; the model leaves the 20th command of a deep MMA burst 7 / 11 cycles short (23 vs 30, 35 vs 46). Not modelled; covered by the tolerance below, which was chosen with these hardware numbers in view.",
+  "Release latency of an MMA is measured at two shapes (operand read 48 and 64) and of a copy at one shape (4x32dp128bit); other shapes extrapolate.",
+  "Mixed deep bursts (copies and MMAs together beyond 15 in flight), commits in the pair queue, and how the staging refills after the queue has emptied are not measured.",
+  "Issue spacing and the S2UR wait are not modelled (see the survey addendum); cells whose replay timeline depends on them are judged only where stated."
+ ],
+ "criteria": {
+  "Q1_deep_mma_per_pc": "2cta.mma.n128.c32/c48/c64 and 2cta.mma.n256.c32/c48: commands #1..#4 have mio_throttle <= 0.5 cycle per execution; every command PC from #5 on is within max(12 cycles, 22%) of hardware (mean of both passes); the cell total is within 3%.",
+  "Q2_copies": "2cta.cp.c32 and 2cta.cp.c48: cell total mio_throttle within max(6 cycles, 8%) of hardware; in 2cta.cp.c48 the mean stall of the last 8 copies is between 5.5 and 8.5 cycles (hardware 7.0).",
+  "Q3_block_scaled": "2cta.nvf4.mma.c8, 2cta.nvf4.cpmma.same.g4, 2cta.nvf4.cpmma.diff.g4: cell total within max(6 cycles, 15%); in 2cta.nvf4.cpmma.diff.g4 the three UTCOMMA.2CTA PCs that follow copies (#8, #12, #16) are each >= 5.0 and the copies right after an MMA (#9, #13) are each <= 4.5 (hardware 7.5 and 2.5).",
+  "Q4_no_stall_cells": "2cta.sp.g1/g3/g6/g12, 2cta.sp8.g3/g6, 2cta.nvf4.like.g3: cell total mio_throttle <= 2.5 cycles per iteration (hardware 0.4). 2cta.grp.g4.p8/p24/p48 and 2cta.grp.g8.p24: command #5 within 2.0 of 9.0 and every later command PC <= 1.0.",
+  "Q5_single_controls": "1cta.sp.g3, 1cta.sp.g6: cell total <= 2.5. 1cta.grp.g4.p24: command #5 within 2.0 of 9.0; its later groups are not judged (their arrival in the replay is about 100 cycles early because the S2UR wait is not modelled).",
+  "Q6_previous_surveys": "tmem_2cta judge_v2: K1 = PASS and K2 = PASS at its frozen thresholds. tmem_basic judge_v1: J1, J3 and J4 = PASS (J2 keeps its known st.fence.empty miss). The 661-cell B300 scoreboard has no tcgen05 command; a sample of 12 of its cells must replay with byte-identical stall ledgers against build-c4d6a804.",
+  "Q7_gates_and_isolation": "Formal build + all 7 gates = 0, including new CTest fixtures for R1 (mixed kinds) and R2 (deep cta_group::2 burst). Hopper tree digest and code unchanged. B300 full-GPU 500/500 without deadlock; all layers reported against rsq5, v1 and v2 with no acceptance threshold."
+ },
+ "not_allowed": "No case/kernel/shape rule; no value or rule chosen from full-GPU error; no Hopper tree/code edits; no python/cyclescope/stall/ edits; criteria are not changed after the replay is seen without an addendum that says so.",
+ "addenda": [
+  {
+   "date": "2026-11-29",
+   "when": "verdict on formal build build-481479db (commit 481479db, clone s4-bw-formal-481479db; 7/7 gates = 0: CTest 18/18 incl. b24_tcgen_pair_queue / b25_tcgen_departing_kind, pytest 525 passed 13 skipped, tree validate --strict 0, h100 tree byte-identical; replays in $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tcgen05_queue-v1: 24/24 tcgen05_queue, 20/20 tmem_2cta, 57/57 tmem_basic, 12/12 scoreboard-sample stall ledgers byte-identical to the earlier replays)",
+   "verdict": "judge_timing_v1: Q1 = PASS 5/5 (no per-PC miss on any of the 229 command PCs; cell totals within 0.03%), Q2 = PASS 2/2 (110.9 / 226.9 vs 108.4 / 220.4; last 8 copies 7.38), Q3 = PASS 3/3 (37.0 / 51.0 / 46.0 vs 38.4 / 50.4 / 47.4; MMA after copies 7.0, copy after MMA 3.0), Q5 = PASS 3/3, Q4 = FAIL 10/11. judge_v2 (tmem_2cta): K1 = PASS 14/14, K2 = PASS 6/6. judge_v1 (tmem_basic): J1 22/22, J3 13/13, J4 9/9 PASS; J2 keeps its st.fence.empty miss. Q7 gates pass. Installed (retained); criteria unchanged.",
+   "Q4_miss": "2cta.grp.g8.p24: the commit of the 8th group (#40) stalls 20.9 cycles in the replay, 0 on hardware. Cause: the S2UR wait recorded in the survey addendum is not modelled, so the replay reaches the 8th group 35 cycles before the hardware does (996 vs 1031 after the first command) and finds the pair queue exactly full (14 MMAs not yet released + 3 commits = 17); with the hardware's arrival times the reference model gives no stall there (checked with model.py fed with the per-PC hardware arrival times: stalls only on #5), with the replay's arrival times it gives 23. The criterion did not exempt this cell and is not changed: the miss stands as a FAIL of Q4 caused by a filler effect outside the installed rules.",
+   "model_correction": "model.py processed L1 departures lazily at the next command's arrival, which stamped a late departure cycle on entries that had left earlier; only sequences with idle gaps were affected (none is used by a criterion, a leaf value or a CTest fixture). Fixed to process each departure at its own cycle; the output on every back-to-back sequence used for the fixtures and the readings is unchanged (b19..b25 command lines re-run)."
+  },
+  {
+   "date": "2026-11-29",
+   "when": "B300 full-GPU 500 regression on build-481479db (replay $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tcgen05_queue-full/bw-fg, compare $CYCLESCOPE_ARTIFACT_ROOT/stall-attribution/tcgen05_queue-compare/bw vs rsq5, v1 (22081684) and v2 (c4d6a804); Hopper untouched). Reported, not an acceptance threshold.",
+   "full_gpu_b300": "500/500 ok, 0 deadlocks, 0 failures. Flat against v2, no aggregate gain: attribution_error 0.2263 -> 0.2265 (loop 0.1244 -> 0.1246, outside 0.1019 -> 0.1019), class_error 0.1911 -> 0.1913, site_class 0.3430 -> 0.3435, kind_class 0.4103 -> 0.4104, block_class 0.5080 -> 0.5083, pc_residency 0.5995 -> 0.5998, pc_class 0.6733 -> 0.6736, MAPE 9.06% -> 9.08% (P90 18.0% -> 17.8%; closer 229 / farther 189 vs v2). loop mio_throttle abs 0.00516 -> 0.00549 (signed -0.00420 -> -0.00351), loop tensor site abs 0.00387 -> 0.00380 (signed -0.00038 -> +0.00011), loop long_scoreboard signed +0.00177 -> +0.00118.",
+   "counterexamples": "The cta_group::2 command PCs now stall in the kernels that had none, and in aggregate too much: summed over the 500 cases UTCBAR.2CTA mio_throttle hw 0.000078 / replay 0.000022 -> 0.000212, UTCQMMA.2CTA 0.000014 / 0.000006 -> 0.000108, UTCHMMA.2CTA 0.000029 / 0.000013 -> 0.000057, copies (UTCCP.T, both groups) 0.000594 / 0.000556 -> 0.000885. Per case it goes both ways: BLF-NVFP4-C09 UTCBAR.2CTA 320 hw, 0 -> 124 (attribution 0.166 -> 0.156); BLF-NVFP4-C06 UTCBAR.2CTA 14.7 per execution hw, 0 -> 14.4, but its scale-factor copies now stall 27-82 cycles per execution where hardware has 0-10 (attribution 0.172 -> 0.235); BLF-NVFP4-C05 0.150 -> 0.208, BLF-MXFP8-C01 +0.039 (hardware has no mio_throttle on any command, replay 52-100), BLF-BATCHED-C07 +0.027. All of these are copy + MMA kernels whose commands of several iterations are in flight together — the mixed case listed under known_limits_before_install — and in all of them the replay's kernel is MMA-bound with total cycles 0.85-0.98 of hardware. Two explanations fit and the full-GPU data cannot separate them: (a) copies and commits do not hold pair-queue slots the way R2 assumes when MMAs are queued in front of them; (b) on hardware the issuing warp is paced by its TMA waits and never fills the queue, while the replay's TMA side (stage 5, not verified) lets it run ahead. Nothing is changed in response; the check that settles (a) is a deep mixed back-to-back burst ((copy copy copy MMA)^k and (MMA^4 commit)^k, k up to 12, no completion wait inside, no S2UR between commands)."
+  }
+ ]
+}

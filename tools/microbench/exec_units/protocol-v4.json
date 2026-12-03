@@ -1,0 +1,45 @@
+{
+ "schema": "cyclescope.microbench-protocol.v1",
+ "name": "exec_units",
+ "version": 4,
+ "frozen_before_replay": true,
+ "date": "2026-11-23",
+ "supersedes": "protocol-v3.json (E1-E3 together: the twelve UMOV / ULEA / USEL values and their multi-warp cells passed, IMAD.WIDE's two values and one B300 cell failed; reverted as a whole)",
+ "kind": "install: leaves; timing change",
+ "mechanisms": [
+  "instruction.service (execution unit and issue interval of UMOV, ULEA, USEL)"
+ ],
+ "devices": [
+  "h100",
+  "b300"
+ ],
+ "source": "sched_basic v1 (one-warp runs of 8 on the m frame, both devices, two reference passes) and exec_units v1 (IMAD.WIDE every 4 cycles).",
+ "data_seen_before_freezing": [
+  "Cycles per producer from the loop total against m.nop (hardware mean of the two passes / replay warp_sched-r4, build dde0ba1b). H100: UMOV 1.06 / 1.01; UIADD3 alternating with UMOV 1.12 / 1.51; ULEA 1.93 / 3.62; USEL 1.98 / 3.62; UISETP 1.90 / 1.88; IMAD.WIDE 3.95 / 1.88; VIADD, LOP3, F2FP 1.89-1.94 / 1.86-1.88; FMUL 0.99 / 1.05. B300: UMOV 1.12 / 1.00; UIADD3 with UMOV 1.12 / 1.50; ULEA 1.89 / 1.00; USEL 1.98 / 1.88; UISETP 1.99 / 1.88; IMAD.WIDE 4.00 / 1.87; FFMA2 2.99 / 2.62; FADD2 2.01 / 1.86.",
+  "Leaves now: UMOV on uniform_smsp with interval 1 (H100) / 0 placeholder (B300); ULEA 4 (H100, imported) / 0 placeholder (B300); USEL 4 (H100, imported) / 2.0 (B300); IMAD.WIDE is converted to class IMAD (2.0 on fmaheavy_smsp); IMAD.HI is its own class at 4.0.",
+  "Full GPU ws4, math_pipe_throttle by kind, hardware / replay in points of residency: H100 UMOV 0.00 / 0.24, ULEA 0.01 / 0.14, USEL 0.01 / 0.10.",
+  "The replay of v3 (exec_units-r3, full-xu3) with its addendum: it contained these two rules together with IMAD.WIDE."
+ ],
+ "rule": {
+  "E1": "UMOV uses no execution unit on either device (it does not delay and is not delayed by the uniform unit: 4 UIADD3 + 4 UMOV alternating take 1.12 cycles per instruction, a shared unit gives 1.5); its result latency stays.",
+  "E2": "ULEA and USEL on H100: issue interval 2.0 on uniform_smsp (1.93, 1.98; their alternations with UIADD3 1.95-2.09: the same unit). ULEA on B300: 2.0 on uniform_smsp (1.89; alternation 1.94) in place of the placeholder 0.",
+  "not installed": "IMAD.WIDE (the hold behind the last instruction of a run is not measured); B300 FFMA2."
+ },
+ "leaves": "instruction.service leaves of the classes named, per device, evidence measured, sources exec_units.<device>.v3 (artifact = this protocol with the sched_basic roots).",
+ "criteria": {
+  "X1": "One-warp cells, both devices: cycles per producer of the replay within 0.15 of hardware for a.umov.n8, a.mix.uiadd3_umov.n8, a.ulea.n8, a.usel.n8, a.mix.uiadd3_ulea.n8, a.mix.uiadd3_usel.n8 (12 values).",
+  "X2": "a.umov.n8.w16, a.ulea.n8.w16, a.usel.n8.w16 on both devices: (pc, class) error not above the warp_sched-r4 value + 0.02.",
+  "X3": "Every other cell of manifest-ws4: (pc, class) error rise against warp_sched-r4 at most 0.05, cells above listed with the reason.",
+  "X4": "Every probe case and the full GPU 500 x 2 end issued == completed.",
+  "full GPU (reported)": "math_pipe_throttle and not_selected gaps and their (kind, class) rows for UMOV, ULEA, USEL, IMAD; the four error levels; MAPE. Not a pass condition."
+ },
+ "passes": "Kept if X1, X2 and X4 hold and X3's list is explained.",
+ "gates": "cmake, build, ctest, pytest, tree build, tree validate --strict, generated schema test.",
+ "not_allowed": "No leaf value from the full GPU; no change of a criterion after the replay.",
+ "addenda": [
+  {
+   "when": "2026-11-24, formal build and runs (commit 4f9a8fae, clone stall-attribution-64, build-4f9a8fae: seven gates, pytest 530; probe replay exec_units-r4/<device> (manifest-xu4), scoreboards warp_sched-sb/{h100,b300}-xu4; full GPU full-xu4, compare/xu4). Verdict: KEPT",
+   "text": "X4 holds: probe replay 541 of 545 / 545 of 549 (the 4 known mem_basic cases without segment images), full GPU 500 / 500 on both devices, no hang. X1 PASS, cycles per producer hardware / replay: H100 UMOV 1.06 / 1.01, UIADD3 with UMOV 1.12 / 1.01, ULEA 1.93 / 1.88, USEL 1.98 / 1.88, alternations 1.95 / 1.88 and 1.98 / 1.88; B300 1.12 / 1.00, 1.12 / 1.00, 1.89 / 1.88, 1.98 / 1.88, 1.86 / 1.88, 1.90 / 1.88. X2 PASS: a.ulea.n8.w16 0.301 -> 0.194 and 0.360 -> 0.210, a.usel.n8.w16 0.302 -> 0.195 (B300 unchanged 0.222), a.umov.n8.w16 unchanged. X3: other cells' mean 0.2378 -> 0.2371 / 0.2264 -> 0.2258; one cell above +0.05: B300 a.nop.s2.w32 0.548 -> 0.602: the parked wait behind the loop's VIADD 100.2 on hardware, 161.9 before, 194.6 now, with cycles unchanged (20973 -> 20939): the frame's prologue has a ULEA (placeholder interval 0 before, 2 now) and three UMOV, the warps reach the loop in another order and the stall-2 loop's split between the parked pc and the loop's entry moves; this cell already failed the scheduler's parked-pc criterion (the order among yielded warps in short loops is open). Full GPU (reported, full-ws4 -> full-xu4): H100 attribution 0.3262 -> 0.3197, site 0.2499 -> 0.2502, per pc 0.5772 -> 0.5741, (pc, class) 0.6928 -> 0.6873, loop math_pipe_throttle +1.33 -> +0.83, not_selected +1.17 -> +1.16, MAPE 10.84 -> 10.96 %; B300 attribution 0.3181 -> 0.3191, (pc, class) 0.7377 -> 0.7385, math +1.25 unchanged, not_selected +3.08 -> +3.13, MAPE 9.86 -> 9.88 %. Current engine / tree = 4f9a8fae."
+  }
+ ]
+}

@@ -33,9 +33,30 @@ class ArchitectureModule {
                               const InstanceSemantics&) {
     return true;
   }
+  // read-only check whether an arch semantic is currently blocked
+  // (used by collector 5 so warps parked on arch waits such as
+  // warpgroup_wait / wgmma_* / handoff keep their arch wait reason
+  // instead of being mis-attributed to operand_collector).
+  // Must have no side effects on arch/warp state.
+  virtual bool arch_semantic_blocked(Simulator&, const WarpState&,
+                                     const InstructionInstance&,
+                                     const InstanceSemantics&) const {
+    return false;
+  }
   // stall ledger detail of the last instance_ready verdict: which
   // module rule blocked (nullptr = unnamed); statistics-only
   virtual const char* stall_detail() const { return nullptr; }
+  // arch-owned overrides of the scoreboard read/write release times,
+  // evaluated at issue before the core raises the barriers
+  struct BarrierOverrides {
+    std::uint64_t write_ready = 0;
+    std::uint64_t read_ready = 0;
+  };
+  virtual BarrierOverrides on_instance_barriers(
+      Simulator&, WarpState&, const InstructionInstance&,
+      const InstanceSemantics&, std::uint64_t /*finish_cycle*/) {
+    return {};
+  }
   // every issued instance, after the core commit
   virtual void on_instance_issue(Simulator&, WarpState&,
                                  const InstructionInstance&,
@@ -50,8 +71,8 @@ class ArchitectureModule {
     std::uint64_t floor = 0, reuse_floor = 0;
     bool rs = false;
   };
-  virtual IssueSteal issue_steal(const Simulator&,
-                                 const WarpState&) const {
+  virtual IssueSteal issue_steal(const Simulator&, const WarpState&,
+                                 const InstructionTemplate&) const {
     return {};
   }
   // co-resident dependent-issue penalty on the same SM (Hopper wgmma

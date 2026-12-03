@@ -16,6 +16,9 @@
    "kind": "linear",
    "axis": "launch_warps_per_cta"
   },
+  "entry_fragment_wait_cycles": {
+   "kind": "constant"
+  },
   "exit_branch_resolve_cycles": {
    "kind": "constant"
   },

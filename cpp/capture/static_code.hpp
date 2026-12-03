@@ -12,6 +12,12 @@
 
 namespace cyclescope_convert::capture {
 
+// Destination and source register tokens of one SASS line (the twin of
+// python static_code._parse_operands); exposed for the parser test.
+void parse_register_roles(const std::string &sass,
+                          std::vector<std::string> &dests,
+                          std::vector<std::string> &srcs);
+
 // Per-static-row values that operand_facts / memory_refs otherwise
 // recomputed for every dynamic record (upper-cased opcode, root, operand
 // tokens, root-class flags, decoded width); filled once by

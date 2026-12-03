@@ -56,9 +56,11 @@ struct AxisCtx {
       *tmaps = nullptr;
   // statics opcode strings for first-reader class
   const std::vector<StaticInfo> *statics = nullptr;
-  // branch_taken axis: static pc of this warp's next dynamic instance
+  // branch_taken / branch_divergent axes: next dynamic instance's pc & mask
   std::uint64_t next_static_pc = 0;
   bool has_next_static_pc = false;
+  std::uint32_t next_active_mask = 0;
+  bool has_next_active_mask = false;
   // memoized values of axes whose result depends only on the static
   // row (no DynOps, no flow/next_static_pc state); keyed by st.pc
   std::unordered_map<std::string,

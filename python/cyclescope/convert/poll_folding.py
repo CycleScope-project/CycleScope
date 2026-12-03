@@ -49,6 +49,26 @@ def _poll_key(rec, row) -> tuple:
     return (addr, parity)
 
 
+def _is_syncs_nanosleep(row) -> bool:
+    op = row.inst.opcode.split(".", 1)[0].upper()
+    if op != "NANOSLEEP":
+        return False
+    return ("SYNCS" in row.opcode_text.upper()
+            or "SYNCS" in row.inst.opcode.upper())
+
+
+def _is_trywait_poll(row) -> bool:
+    return ("TRYWAIT" in row.inst.opcode.upper()
+            or "TRYWAIT" in row.opcode_text.upper())
+
+
+def _is_diverged_syncs_sleep(rec, row, live_mask: int = 0xFFFFFFFF) -> bool:
+    if not _is_syncs_nanosleep(row):
+        return False
+    mask = (getattr(rec, "active_mask", 0) or rec.exec_mask) & 0xFFFFFFFF
+    return mask != 0 and (live_mask & ~mask) != 0
+
+
 def _gap_free(opcode: str, root: str, gsync: bool) -> bool:
     if root in _NO_SIDE_EFFECT:
         return True
@@ -60,22 +80,25 @@ def _gap_free(opcode: str, root: str, gsync: bool) -> bool:
     return False
 
 
-_ORIGIN_REACH = 16
+_ORIGIN_REACH = 64
 
 
-def _wait_origins(records, static_of, polls, folded) -> dict:
+def _wait_origins(records, static_of, polls, folded,
+                  promoted_ready=None) -> dict:
     """placement v5 rule P'' (converter fact): for every ready poll S
     that is kept, the chain = the maximal run of failed polls directly
     in front of it in poll order addressing the same barrier word with
     the same parity; P1 = its first poll.  W = the first record behind
-    P1 (at most 16 ahead, not behind S) whose wait mask holds P1's
+    P1 (at most 64 ahead, not behind S) whose wait mask holds P1's
     write barrier b; the search ends at a record that writes b.  S ->
     W's absolute code address."""
+    promoted = promoted_ready or {}
     keys = [(poll_barrier_word(r, static_of(r)),
              _poll_key(r, static_of(r))[1]) for _i, r in polls]
     origins: dict = {}
     for n, (i, rec) in enumerate(polls):
-        if poll_ready(rec) is not True or i in folded:
+        ready = poll_ready(rec) is True or i in promoted
+        if not ready or i in folded:
             continue
         m = n
         while m > 0 and poll_ready(polls[m - 1][1]) is False \
@@ -85,6 +108,13 @@ def _wait_origins(records, static_of, polls, folded) -> dict:
             continue
         p1 = polls[m][0]
         first, own = static_of(records[p1]), static_of(rec)
+        if any(
+            k not in folded
+            and static_of(records[k]).inst.opcode.split(".", 1)[0].upper()
+            == "NANOSLEEP"
+            for k in range(p1 + 1, i)
+        ):
+            continue
         wbar = first.inst.control.write_barrier
         if first.inst.pc == own.inst.pc or wbar >= 7:
             continue
@@ -100,14 +130,19 @@ def _wait_origins(records, static_of, polls, folded) -> dict:
     return origins
 
 
-def fold_warp(records, static_of) -> tuple[set, int, dict]:
-    """records: per-warp DynRecord list in issue order.
-
-    ``static_of(rec)`` -> StaticRow for the record's (function_id, idx).
-    Returns (folded positions, dropped_poll_count, wait origins:
-    kept ready poll position -> absolute code address, rule P'').
-    """
+def fold_warp_ex(records, static_of) -> tuple[set, int, dict, dict, set]:
+    """Extended fold_warp returning ``(folded, dropped, wait_origins,
+    promoted_ready, pred_off_sleeps)`` for 4-instruction retry loop
+    canonicalization (WP-1)."""
+    live_masks = []
+    cur_live = 0xFFFFFFFF
+    for r in records:
+        live_masks.append(cur_live)
+        if static_of(r).inst.opcode.split(".", 1)[0].upper() == "EXIT":
+            cur_live &= ~(r.exec_mask & 0xFFFFFFFF)
     folded: set = set()
+    promoted_ready: dict = {}
+    pred_off_sleeps: set = set()
     polls = [(i, r) for i, r in enumerate(records)
              if "PHASECHK" in static_of(r).inst.opcode.upper()]
     dropped = 0
@@ -151,6 +186,51 @@ def fold_warp(records, static_of) -> tuple[set, int, dict]:
                 folded.add(posn)
                 dropped += 1
             folded.update(range(run[start][0] + 1, end_pos))
+            kept_diverged_sleep = False
+            for k in range(end_pos - 1, run[start][0], -1):
+                if _is_diverged_syncs_sleep(records[k], static_of(records[k]),
+                                            live_masks[k]):
+                    folded.discard(k)
+                    kept_diverged_sleep = True
+                    break
+            # WP-1: canonicalize 4-inst loop (TRYWAIT -> NANOSLEEP.SYNCS
+            # -> non-TRYWAIT PHASECHK -> BRA) when phase completes during
+            # sleep: keep TRYWAIT (promoted ready) + NANOSLEEP (pred-off
+            # waiter) and fold the non-TRYWAIT PHASECHK so retry waits
+            # book on NANOSLEEP.SYNCS instead of BRA (~99.5% on H100).
+            if not kept_diverged_sleep and len(run) > start:
+                end_row = static_of(records[end_pos])
+                p_try, r_try = run[-1]
+                try_row = static_of(r_try)
+                wbar_try = try_row.inst.control.write_barrier
+                wbar_end = end_row.inst.control.write_barrier
+                if (not _is_trywait_poll(end_row)
+                        and _is_trywait_poll(try_row)
+                        and wbar_try < 7 and wbar_try == wbar_end):
+                    k_sleep = next(
+                        (k for k in range(p_try + 1, end_pos)
+                         if _is_syncs_nanosleep(static_of(records[k]))
+                         and (static_of(records[k]).inst.control.wait_mask
+                              >> wbar_try) & 1),
+                        None)
+                    if k_sleep is not None:
+                        folded.discard(p_try)
+                        folded.discard(k_sleep)
+                        folded.add(end_pos)
+                        promoted_ready[p_try] = r_try.exec_mask
+                        pred_off_sleeps.add(k_sleep)
 
         pos = j + 1 if fold_ok else j
-    return folded, dropped, _wait_origins(records, static_of, polls, folded)
+    origins = _wait_origins(records, static_of, polls, folded, promoted_ready)
+    return folded, dropped, origins, promoted_ready, pred_off_sleeps
+
+
+def fold_warp(records, static_of) -> tuple[set, int, dict]:
+    """records: per-warp DynRecord list in issue order.
+
+    ``static_of(rec)`` -> StaticRow for the record's (function_id, idx).
+    Returns (folded positions, dropped_poll_count, wait origins:
+    kept ready poll position -> absolute code address, rule P'').
+    """
+    folded, dropped, origins, _pr, _po = fold_warp_ex(records, static_of)
+    return folded, dropped, origins

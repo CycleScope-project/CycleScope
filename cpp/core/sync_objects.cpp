@@ -206,6 +206,7 @@ void MbarrierTable::add_sleeper(std::uint32_t segment,
 CtaBarrierTable::CtaBarrierTable(std::vector<std::uint32_t> warps_per_cta)
     : warps_per_cta_(std::move(warps_per_cta)) {
   exited_.resize(warps_per_cta_.size());
+  server_free_.assign(warps_per_cta_.size(), 0.0);
 }
 
 CtaBarrierTable::Barrier& CtaBarrierTable::get_or_create(
@@ -230,10 +231,17 @@ std::uint64_t CtaBarrierTable::expected_for(const Barrier& b,
 CtaBarrierTable::ArriveResult CtaBarrierTable::arrive(
     std::uint32_t cta, std::uint32_t barrier, std::uint32_t warp,
     std::uint64_t expected_field, std::uint64_t instance,
-    std::uint64_t cycle) {
+    std::uint64_t cycle, double service_interval) {
   auto& b = get_or_create(cta, barrier);
   b.expected_field = expected_field;
   if (b.open.expected == 0) b.open.expected = expected_for(b, cta);
+  double svc = static_cast<double>(cycle);
+  if (service_interval > 0.0) {
+    if (cta >= server_free_.size()) server_free_.resize(cta + 1, 0.0);
+    svc = std::max(svc, server_free_[cta]);
+    server_free_[cta] = svc + service_interval;
+  }
+  b.open.last_service_start = std::max(b.open.last_service_start, svc);
   b.open.arrived += 32;
   b.open.warps.insert(warp);
   b.open.last_arrive_instance = instance;
@@ -253,6 +261,7 @@ CtaBarrierTable::ArriveResult CtaBarrierTable::arrive(
     r.full = true;
     r.participant_warps = b.open.warps.size();
     r.last_arrive_instance = b.open.last_arrive_instance;
+    r.service_start = b.open.last_service_start;
     // close: the caller resolves the release leaf and writes it back
     CTABAR_DBG(cta, barrier, cycle,
                "full gen=%llu warps=%zu arrived=%llu exp=%llu\n",
@@ -262,7 +271,6 @@ CtaBarrierTable::ArriveResult CtaBarrierTable::arrive(
     b.closed_release[b.open_gen] = kNone64;
     ++b.open_gen;
     b.open = Gen{};
-    (void)cycle;
   }
   return r;
 }
@@ -311,6 +319,8 @@ CtaBarrierTable::warp_exited(std::uint32_t cta, std::uint32_t warp,
       r.generation = b.open_gen;
       r.participant_warps = b.open.warps.size();
       r.last_arrive_instance = b.open.last_arrive_instance;
+      r.service_start = std::max(b.open.last_service_start,
+                                 static_cast<double>(cycle));
       CTABAR_DBG(cta, static_cast<std::uint32_t>(key & 0xFFFFFFFF),
                  cycle,
                  "exit_close warp=%u gen=%llu arrived=%llu exp=%llu\n",

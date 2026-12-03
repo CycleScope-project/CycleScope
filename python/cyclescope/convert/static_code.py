@@ -19,6 +19,12 @@ from cyclescope.convert.sass_decode import (MissingFact, control_word_from_bytes
 _REG_TOKEN = re.compile(
     r"\b(UR\d+|R\d+|UP\d+|P\d+|SR_[A-Z_]+|B\d+|RZ|URZ|PT|UPT)\b")
 _ADDR_BRACKET = re.compile(r"\[([^\]]+)\]")
+# opcode roots printed `OP Pd|PT, Rd, ...`: the register behind the
+# predicate is the destination (SHFL, ATOM / ATOMG returning the old
+# value, LOP3 with a predicate output); FCHK Pd, Ra, Rb reads both
+_PRED_FIRST_DEST_ROOTS = frozenset({"SHFL", "ATOM", "ATOMG", "LOP3"})
+_PRED_ONLY = re.compile(r"P\d+|PT")
+_GPR_ONLY = re.compile(r"R\d+")
 
 # opcode root -> static memory space; GENERIC resolves per record from
 # the SPACE ballot at dynamic time
@@ -75,9 +81,15 @@ def _parse_operands(sass: str):
     tokens = [t.strip() for t in operands.split(",") if t.strip()]
     dests: list[str] = []
     srcs: list[str] = []
+    pred_first = (len(tokens) >= 2 and _PRED_ONLY.fullmatch(tokens[0])
+                  and opcode.split(".")[0] in _PRED_FIRST_DEST_ROOTS
+                  and "[" not in tokens[1]
+                  and _GPR_ONLY.fullmatch(tokens[1].split(".")[0]))
     for index, token in enumerate(tokens):
         regs = _REG_TOKEN.findall(token)
         if index == 0 and token and "[" not in token:
+            dests.extend(regs)
+        elif index == 1 and pred_first:
             dests.extend(regs)
         else:
             srcs.extend(regs)
